@@ -14,9 +14,9 @@
 package scaleset
 
 import (
+	"bytes"
 	"fmt"
 	"log/slog"
-	"reflect"
 
 	dbCommon "github.com/cloudbase/garm/database/common"
 	"github.com/cloudbase/garm/params"
@@ -135,11 +135,38 @@ func (c *Controller) handleScaleSetDeleteOperation(sSet params.ScaleSet) error {
 	return nil
 }
 
-// onlyStatusChanged reports whether next differs from prev only in State,
-// ExtendedState and UpdatedAt.
+// onlyStatusChanged reports whether next differs from prev in none of the
+// user-editable fields (those params.UpdateScaleSetParams can change, State
+// and ExtendedState excluded). Other fields are derived or populated
+// differently by ListEntityScaleSets (which is what prev holds after a
+// restart: no endpoint, template or proxy objects, instances or status
+// messages), so comparing the whole struct would see a difference on the
+// first event after a restart.
+//
+// ExtraSpecs is editable but the list query omits it, so an empty stored
+// value means "unknown" and is not compared.
 func onlyStatusChanged(prev, next params.ScaleSet) bool {
-	prev.State, prev.ExtendedState, prev.UpdatedAt = next.State, next.ExtendedState, next.UpdatedAt
-	return reflect.DeepEqual(prev, next)
+	if prev.Prefix != next.Prefix ||
+		prev.Name != next.Name ||
+		prev.DisableUpdate != next.DisableUpdate ||
+		prev.Enabled != next.Enabled ||
+		prev.MaxRunners != next.MaxRunners ||
+		prev.MinIdleRunners != next.MinIdleRunners ||
+		prev.RunnerBootstrapTimeout != next.RunnerBootstrapTimeout ||
+		prev.Image != next.Image ||
+		prev.Flavor != next.Flavor ||
+		prev.OSType != next.OSType ||
+		prev.OSArch != next.OSArch ||
+		prev.EnableShell != next.EnableShell ||
+		prev.GitHubRunnerGroup != next.GitHubRunnerGroup ||
+		prev.TemplateID != next.TemplateID ||
+		prev.ProxyID != next.ProxyID {
+		return false
+	}
+	if len(prev.ExtraSpecs) > 0 && !bytes.Equal(prev.ExtraSpecs, next.ExtraSpecs) {
+		return false
+	}
+	return true
 }
 
 func (c *Controller) handleScaleSetUpdateOperation(sSet params.ScaleSet) error {
