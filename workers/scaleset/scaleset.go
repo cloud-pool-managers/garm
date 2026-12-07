@@ -112,6 +112,10 @@ type Worker struct {
 	// whose credentials are still rejected.
 	authFailed    bool
 	authFailedCli common.GithubClient
+
+	// ensureFn replaces ensureScaleSetInGitHub; tests set it, production
+	// leaves it nil.
+	ensureFn      func() error
 	authFailureAt time.Time
 	// scalingPauseReason tracks why scaling is paused, so pause/resume
 	// transitions are logged once instead of on every autoscale tick.
@@ -186,6 +190,48 @@ func (w *Worker) ensureScaleSetInGitHub() error {
 	w.scaleSet.ScaleSetID = runnerScaleSet.ID
 
 	return nil
+}
+
+// recordRegistration persists the outcome of ensureScaleSetInGitHub: "created"
+// once the scale set is confirmed to exist in GitHub (which also moves rows
+// left in "pending_create" by older versions on the next worker start), or
+// "error" with the reason in ExtendedState. It returns regErr unchanged. A
+// failure to persist is logged and never masks regErr.
+func (w *Worker) recordRegistration(regErr error) error {
+	state := params.ScaleSetCreated
+	reason := ""
+	if regErr != nil {
+		state = params.ScaleSetError
+		reason = regErr.Error()
+	}
+
+	switch w.scaleSet.State {
+	case params.ScaleSetPendingDelete, params.ScaleSetPendingForceDelete:
+		// A deletion is under way; do not resurrect the scale set. Today
+		// nothing sets these states (deletion is a synchronous hard delete),
+		// so this is a cheap guard for a future asynchronous delete path.
+		return regErr
+	}
+	if w.scaleSet.State == state && w.scaleSet.ExtendedState == reason {
+		return regErr
+	}
+
+	entity, err := w.scaleSet.GetEntity()
+	if err != nil {
+		slog.ErrorContext(w.ctx, "cannot record scale set state", "scale_set", w.consumerID, "error", err)
+		return regErr
+	}
+	updateParams := params.UpdateScaleSetParams{
+		State:         &state,
+		ExtendedState: &reason,
+	}
+	if _, err := w.store.UpdateEntityScaleSet(w.ctx, entity, w.scaleSet.ID, updateParams, nil); err != nil {
+		slog.ErrorContext(w.ctx, "cannot record scale set state", "scale_set", w.consumerID, "state", state, "error", err)
+		return regErr
+	}
+	w.scaleSet.State = state
+	w.scaleSet.ExtendedState = reason
+	return regErr
 }
 
 func (w *Worker) Stop() error {
@@ -340,7 +386,11 @@ func (w *Worker) Start() (err error) {
 		locking.Unlock(instance.Name, false)
 	}
 
-	if err := w.ensureScaleSetInGitHub(); err != nil {
+	ensure := w.ensureScaleSetInGitHub
+	if w.ensureFn != nil {
+		ensure = w.ensureFn
+	}
+	if err := w.recordRegistration(ensure()); err != nil {
 		return fmt.Errorf("failed to ensure scale set: %w", err)
 	}
 
