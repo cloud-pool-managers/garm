@@ -16,6 +16,7 @@ package scaleset
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/mock"
@@ -140,8 +141,9 @@ func TestStartRecordsRegistrationFailureAndFails(t *testing.T) {
 	w.ensureFn = func() error { return errors.New("no runner group") }
 	expectUpdate(store, params.ScaleSetError, "no runner group")
 
-	if err := w.Start(); err == nil {
-		t.Fatal("Start succeeded although registration failed")
+	err := w.Start()
+	if err == nil || !strings.Contains(err.Error(), "failed to ensure scale set: no runner group") {
+		t.Fatalf("Start() = %v, want the registration failure", err)
 	}
 	if w.running {
 		t.Fatal("worker marked running after a failed registration")
