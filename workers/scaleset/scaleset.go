@@ -112,6 +112,10 @@ type Worker struct {
 	// whose credentials are still rejected.
 	authFailed    bool
 	authFailedCli common.GithubClient
+
+	// ensureFn replaces ensureScaleSetInGitHub; tests set it, production
+	// leaves it nil.
+	ensureFn      func() error
 	authFailureAt time.Time
 	// scalingPauseReason tracks why scaling is paused, so pause/resume
 	// transitions are logged once instead of on every autoscale tick.
@@ -380,7 +384,11 @@ func (w *Worker) Start() (err error) {
 		locking.Unlock(instance.Name, false)
 	}
 
-	if err := w.recordRegistration(w.ensureScaleSetInGitHub()); err != nil {
+	ensure := w.ensureScaleSetInGitHub
+	if w.ensureFn != nil {
+		ensure = w.ensureFn
+	}
+	if err := w.recordRegistration(ensure()); err != nil {
 		return fmt.Errorf("failed to ensure scale set: %w", err)
 	}
 

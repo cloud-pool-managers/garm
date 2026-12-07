@@ -118,3 +118,32 @@ func TestRegistrationPersistFailureDoesNotMaskTheRegistrationError(t *testing.T)
 		t.Fatalf("state changed to %q although the write failed", w.scaleSet.State)
 	}
 }
+
+// A scale set with no entity cannot be written to; the store must not be
+// called (mocks.NewStore fails the test on an unexpected call).
+func TestRegistrationWithoutEntityWritesNothing(t *testing.T) {
+	w, _ := stateWorker(t, params.ScaleSetPendingCreate, "")
+	w.scaleSet.RepoID = ""
+	regErr := errors.New("boom")
+	if err := w.recordRegistration(regErr); !errors.Is(err, regErr) {
+		t.Fatalf("recordRegistration returned %v, want the registration error", err)
+	}
+	if w.scaleSet.State != params.ScaleSetPendingCreate {
+		t.Fatalf("state = %q", w.scaleSet.State)
+	}
+}
+
+// Start must record the failure and refuse to start the worker.
+func TestStartRecordsRegistrationFailureAndFails(t *testing.T) {
+	w, store := stateWorker(t, params.ScaleSetPendingCreate, "")
+	store.On("ListScaleSetInstances", mock.Anything, uint(7), false).Return(nil, nil).Once()
+	w.ensureFn = func() error { return errors.New("no runner group") }
+	expectUpdate(store, params.ScaleSetError, "no runner group")
+
+	if err := w.Start(); err == nil {
+		t.Fatal("Start succeeded although registration failed")
+	}
+	if w.running {
+		t.Fatal("worker marked running after a failed registration")
+	}
+}
