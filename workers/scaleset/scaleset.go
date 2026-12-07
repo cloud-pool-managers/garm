@@ -207,7 +207,9 @@ func (w *Worker) recordRegistration(regErr error) error {
 
 	switch w.scaleSet.State {
 	case params.ScaleSetPendingDelete, params.ScaleSetPendingForceDelete:
-		// A deletion is under way; do not resurrect the scale set.
+		// A deletion is under way; do not resurrect the scale set. Today
+		// nothing sets these states (deletion is a synchronous hard delete),
+		// so this is a cheap guard for a future asynchronous delete path.
 		return regErr
 	}
 	if w.scaleSet.State == state && w.scaleSet.ExtendedState == reason {

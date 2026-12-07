@@ -16,6 +16,7 @@ package scaleset
 import (
 	"fmt"
 	"log/slog"
+	"reflect"
 
 	dbCommon "github.com/cloudbase/garm/database/common"
 	"github.com/cloudbase/garm/params"
@@ -134,6 +135,13 @@ func (c *Controller) handleScaleSetDeleteOperation(sSet params.ScaleSet) error {
 	return nil
 }
 
+// onlyStatusChanged reports whether next differs from prev only in State,
+// ExtendedState and UpdatedAt.
+func onlyStatusChanged(prev, next params.ScaleSet) bool {
+	prev.State, prev.ExtendedState, prev.UpdatedAt = next.State, next.ExtendedState, next.UpdatedAt
+	return reflect.DeepEqual(prev, next)
+}
+
 func (c *Controller) handleScaleSetUpdateOperation(sSet params.ScaleSet) error {
 	val, ok := c.ScaleSets.Load(sSet.ID)
 	if !ok {
@@ -144,6 +152,19 @@ func (c *Controller) handleScaleSetUpdateOperation(sSet params.ScaleSet) error {
 	}
 	set := val.(*scaleSet)
 	backoffKey := scaleSetBackoffKey(sSet)
+
+	// A worker that fails its registration records State/ExtendedState on the
+	// scale set itself, which comes back here as an update. That is a status
+	// report, not a user fix: recreating the worker and clearing the backoff
+	// would make the retry loop spin every few seconds instead of backing off.
+	set.mux.Lock()
+	statusOnly := onlyStatusChanged(set.scaleSet, sSet)
+	set.mux.Unlock()
+	if statusOnly {
+		set.SetScaleSet(sSet)
+		c.ScaleSets.Store(sSet.ID, set)
+		return nil
+	}
 
 	if set.worker == nil || !set.worker.IsRunning() {
 		worker, err := c.createScaleSetWorker(sSet)
