@@ -188,6 +188,46 @@ func (w *Worker) ensureScaleSetInGitHub() error {
 	return nil
 }
 
+// recordRegistration persists the outcome of ensureScaleSetInGitHub: "created"
+// once the scale set is confirmed to exist in GitHub (which also moves rows
+// left in "pending_create" by older versions on the next worker start), or
+// "error" with the reason in ExtendedState. It returns regErr unchanged. A
+// failure to persist is logged and never masks regErr.
+func (w *Worker) recordRegistration(regErr error) error {
+	state := params.ScaleSetCreated
+	reason := ""
+	if regErr != nil {
+		state = params.ScaleSetError
+		reason = regErr.Error()
+	}
+
+	switch w.scaleSet.State {
+	case params.ScaleSetPendingDelete, params.ScaleSetPendingForceDelete:
+		// A deletion is under way; do not resurrect the scale set.
+		return regErr
+	}
+	if w.scaleSet.State == state && w.scaleSet.ExtendedState == reason {
+		return regErr
+	}
+
+	entity, err := w.scaleSet.GetEntity()
+	if err != nil {
+		slog.ErrorContext(w.ctx, "cannot record scale set state", "scale_set", w.consumerID, "error", err)
+		return regErr
+	}
+	updateParams := params.UpdateScaleSetParams{
+		State:         &state,
+		ExtendedState: &reason,
+	}
+	if _, err := w.store.UpdateEntityScaleSet(w.ctx, entity, w.scaleSet.ID, updateParams, nil); err != nil {
+		slog.ErrorContext(w.ctx, "cannot record scale set state", "scale_set", w.consumerID, "state", state, "error", err)
+		return regErr
+	}
+	w.scaleSet.State = state
+	w.scaleSet.ExtendedState = reason
+	return regErr
+}
+
 func (w *Worker) Stop() error {
 	slog.DebugContext(w.ctx, "stopping scale set worker", "scale_set", w.consumerID)
 	w.mux.Lock()
@@ -340,7 +380,7 @@ func (w *Worker) Start() (err error) {
 		locking.Unlock(instance.Name, false)
 	}
 
-	if err := w.ensureScaleSetInGitHub(); err != nil {
+	if err := w.recordRegistration(w.ensureScaleSetInGitHub()); err != nil {
 		return fmt.Errorf("failed to ensure scale set: %w", err)
 	}
 
