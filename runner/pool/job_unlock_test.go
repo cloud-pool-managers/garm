@@ -198,6 +198,7 @@ func (s *PoolStressTestSuite) TestDeadRunnerTallyIsBoundedAndPruned() {
 		t.record(i, "a")
 	}
 	s.LessOrEqual(len(t.jobs), maxTalliedJobs)
+	t = deadRunnerTally{}
 	for i := 0; i < 100; i++ {
 		t.record(-1, string(rune('a'+i%26))+string(rune('A'+i/26)))
 	}

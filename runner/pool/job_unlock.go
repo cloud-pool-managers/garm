@@ -76,7 +76,10 @@ func (j *jobRunners) unlockDelay(jobID int64) time.Duration {
 
 // liveJobRunners lists the entity's runners once, so callers build it once per
 // consumeQueuedJobs pass rather than once per job.
-func (r *basePoolManager) liveJobRunners() (*jobRunners, error) {
+//
+// Dead runners are recorded in the tally only for jobs in queued: rows of jobs
+// that are no longer queued must not take tally slots.
+func (r *basePoolManager) liveJobRunners(queued map[int64]struct{}) (*jobRunners, error) {
 	instances, err := r.store.ListEntityInstances(r.ctx, r.entity)
 	if err != nil {
 		return nil, err
@@ -95,7 +98,9 @@ func (r *basePoolManager) liveJobRunners() (*jobRunners, error) {
 			continue
 		}
 		if instance.Status == commonParams.InstanceError {
-			r.deadRunners.record(jobID, instance.ID)
+			if _, ok := queued[jobID]; ok {
+				r.deadRunners.record(jobID, instance.ID)
+			}
 		}
 	}
 	// The tally outlives the instance rows: runnerCleanup deletes errored
@@ -114,7 +119,16 @@ const (
 
 // deadRunnerTally remembers, per workflow job, which runners died of exhausted
 // create attempts, independently of whether their instance rows still exist.
-// In memory only: lost on process restart. Zero value is ready to use.
+// In memory only: lost whenever the basePoolManager is recreated (process
+// restart, entity update that rebuilds the manager). Zero value is ready to use.
+//
+// Semantics worth knowing:
+//   - Only jobs currently queued are recorded and kept, so the tally is bounded
+//     by the queued set (and hard-capped, see maxTalliedJobs).
+//   - A job that leaves the queue and is queued again under the same ID starts
+//     over: its back-off restarts from zero.
+//   - A job with history waits unlockDelay even if its latest runner was merely
+//     deleted rather than errored (PR #7 re-provisioned such a job at once).
 type deadRunnerTally struct {
 	mux  sync.Mutex
 	jobs map[int64]*talliedJob
@@ -122,7 +136,6 @@ type deadRunnerTally struct {
 
 type talliedJob struct {
 	runners map[string]struct{}
-	touched time.Time
 }
 
 // record notes that runnerID died serving jobID. Idempotent per runner ID.
@@ -134,28 +147,19 @@ func (t *deadRunnerTally) record(jobID int64, runnerID string) {
 	}
 	tj, ok := t.jobs[jobID]
 	if !ok {
+		// Full: refuse the NEW job instead of evicting an old one. The old
+		// entries are the longest-stuck jobs, exactly the ones whose back-off
+		// must not be lost (an eviction by age would pick them first). A
+		// refused job simply gets no remembered back-off, as on PR #7.
 		if len(t.jobs) >= maxTalliedJobs {
-			t.evictOldestLocked()
+			return
 		}
 		tj = &talliedJob{runners: map[string]struct{}{}}
 		t.jobs[jobID] = tj
 	}
-	if _, seen := tj.runners[runnerID]; !seen && len(tj.runners) < maxTalliedRunners {
+	if len(tj.runners) < maxTalliedRunners {
 		tj.runners[runnerID] = struct{}{}
-		tj.touched = time.Now()
 	}
-}
-
-func (t *deadRunnerTally) evictOldestLocked() {
-	var oldest int64
-	var oldestAt time.Time
-	first := true
-	for id, tj := range t.jobs {
-		if first || tj.touched.Before(oldestAt) {
-			oldest, oldestAt, first = id, tj.touched, false
-		}
-	}
-	delete(t.jobs, oldest)
 }
 
 // fill copies the tallies into dst.

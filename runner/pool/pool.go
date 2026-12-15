@@ -2297,7 +2297,7 @@ func (r *basePoolManager) consumeQueuedJobs() error {
 	r.deadRunners.prune(stillQueued)
 	for _, job := range queued {
 		if job.LockedBy.String() == r.ID() {
-			live, err := r.liveJobRunners()
+			live, err := r.liveJobRunners(stillQueued)
 			if err != nil {
 				slog.With(slog.Any("error", err)).ErrorContext(
 					r.ctx, "could not list runners to find orphaned job locks")
