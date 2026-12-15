@@ -16,6 +16,7 @@ package pool
 
 import (
 	"log/slog"
+	"sync"
 	"time"
 
 	commonParams "github.com/cloudbase/garm-provider-common/params"
@@ -94,10 +95,87 @@ func (r *basePoolManager) liveJobRunners() (*jobRunners, error) {
 			continue
 		}
 		if instance.Status == commonParams.InstanceError {
-			jr.exhausted[jobID]++
+			r.deadRunners.record(jobID, instance.ID)
 		}
 	}
+	// The tally outlives the instance rows: runnerCleanup deletes errored
+	// instances, which must not reset the back-off of a still-queued job.
+	r.deadRunners.fill(jr.exhausted)
 	return jr, nil
+}
+
+const (
+	// maxTalliedJobs bounds the number of jobs with a remembered tally.
+	maxTalliedJobs = 1024
+	// maxTalliedRunners bounds the runner IDs kept per job; unlockDelay already
+	// saturates at jobLockFallback from the 7th dead runner.
+	maxTalliedRunners = 7
+)
+
+// deadRunnerTally remembers, per workflow job, which runners died of exhausted
+// create attempts, independently of whether their instance rows still exist.
+// In memory only: lost on process restart. Zero value is ready to use.
+type deadRunnerTally struct {
+	mux  sync.Mutex
+	jobs map[int64]*talliedJob
+}
+
+type talliedJob struct {
+	runners map[string]struct{}
+	touched time.Time
+}
+
+// record notes that runnerID died serving jobID. Idempotent per runner ID.
+func (t *deadRunnerTally) record(jobID int64, runnerID string) {
+	t.mux.Lock()
+	defer t.mux.Unlock()
+	if t.jobs == nil {
+		t.jobs = map[int64]*talliedJob{}
+	}
+	tj, ok := t.jobs[jobID]
+	if !ok {
+		if len(t.jobs) >= maxTalliedJobs {
+			t.evictOldestLocked()
+		}
+		tj = &talliedJob{runners: map[string]struct{}{}}
+		t.jobs[jobID] = tj
+	}
+	if _, seen := tj.runners[runnerID]; !seen && len(tj.runners) < maxTalliedRunners {
+		tj.runners[runnerID] = struct{}{}
+		tj.touched = time.Now()
+	}
+}
+
+func (t *deadRunnerTally) evictOldestLocked() {
+	var oldest int64
+	var oldestAt time.Time
+	first := true
+	for id, tj := range t.jobs {
+		if first || tj.touched.Before(oldestAt) {
+			oldest, oldestAt, first = id, tj.touched, false
+		}
+	}
+	delete(t.jobs, oldest)
+}
+
+// fill copies the tallies into dst.
+func (t *deadRunnerTally) fill(dst map[int64]int) {
+	t.mux.Lock()
+	defer t.mux.Unlock()
+	for id, tj := range t.jobs {
+		dst[id] = len(tj.runners)
+	}
+}
+
+// prune forgets every job not in keep (it left the queue or disappeared).
+func (t *deadRunnerTally) prune(keep map[int64]struct{}) {
+	t.mux.Lock()
+	defer t.mux.Unlock()
+	for id := range t.jobs {
+		if _, ok := keep[id]; !ok {
+			delete(t.jobs, id)
+		}
+	}
 }
 
 // releaseOrphanedJob unlocks a job we locked whose runner no longer exists, so

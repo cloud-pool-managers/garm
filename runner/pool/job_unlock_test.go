@@ -170,6 +170,42 @@ func (s *PoolStressTestSuite) TestAlwaysFailingProviderIsBoundedPerJob() {
 	}
 }
 
+// TestBackoffSurvivesRunnerCleanup: runnerCleanup deletes errored instances; the
+// per-job tally must not drop back to zero with them.
+func (s *PoolStressTestSuite) TestBackoffSurvivesRunnerCleanup() {
+	s.setupProviderMocks()
+	s.queueJob(7010)
+
+	instances := s.consumeOnce()
+	s.Require().Len(instances, 1)
+	s.exhaust(instances)
+	instances = s.consumeAged(31 * time.Second) // 1 dead -> 30s delay reached
+	s.Require().Len(instances, 2)
+	s.exhaust(instances)
+	s.Require().Len(s.consumeAged(5*time.Second), 2, "2 dead runners: 60s delay not reached")
+
+	for _, inst := range instances { // runnerCleanup
+		s.Require().NoError(s.store.DeleteInstance(s.adminCtx, s.pool.ID, inst.Name))
+	}
+	got := s.consumeAged(5 * time.Second)
+	s.Require().Len(got, 0, "tally must survive the deletion of the dead runners")
+	s.Require().Len(s.consumeAged(61*time.Second), 1, "60s delay reached")
+}
+
+func (s *PoolStressTestSuite) TestDeadRunnerTallyIsBoundedAndPruned() {
+	var t deadRunnerTally
+	for i := int64(0); i < 5*maxTalliedJobs; i++ {
+		t.record(i, "a")
+	}
+	s.LessOrEqual(len(t.jobs), maxTalliedJobs)
+	for i := 0; i < 100; i++ {
+		t.record(-1, string(rune('a'+i%26))+string(rune('A'+i/26)))
+	}
+	s.LessOrEqual(len(t.jobs[-1].runners), maxTalliedRunners)
+	t.prune(map[int64]struct{}{-1: {}})
+	s.Len(t.jobs, 1)
+}
+
 // TestLockedJobNotQueuedInDBIsNotUnlocked: the in-memory job is stale (queued)
 // but the database says it moved on; no runner is provisioned for it.
 func (s *PoolStressTestSuite) TestLockedJobNotQueuedInDBIsNotUnlocked() {
