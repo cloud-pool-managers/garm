@@ -88,6 +88,7 @@ func (r *basePoolManager) liveJobRunners(queued map[int64]struct{}) (*jobRunners
 		live:      make(map[int64]struct{}, len(instances)),
 		exhausted: map[int64]int{},
 	}
+	rows := map[int64]int{}
 	for _, instance := range instances {
 		jobID := jobIDFromLabels(instance.AditionalLabels)
 		if jobID == 0 {
@@ -98,6 +99,7 @@ func (r *basePoolManager) liveJobRunners(queued map[int64]struct{}) (*jobRunners
 			continue
 		}
 		if instance.Status == commonParams.InstanceError {
+			rows[jobID]++
 			if _, ok := queued[jobID]; ok {
 				r.deadRunners.record(jobID, instance.ID)
 			}
@@ -106,6 +108,13 @@ func (r *basePoolManager) liveJobRunners(queued map[int64]struct{}) (*jobRunners
 	// The tally outlives the instance rows: runnerCleanup deletes errored
 	// instances, which must not reset the back-off of a still-queued job.
 	r.deadRunners.fill(jr.exhausted)
+	// A job the tally refused (full) or lost still has its dead rows: never
+	// let the tally lower the count below what the rows show now.
+	for jobID, n := range rows {
+		if n > jr.exhausted[jobID] {
+			jr.exhausted[jobID] = n
+		}
+	}
 	return jr, nil
 }
 

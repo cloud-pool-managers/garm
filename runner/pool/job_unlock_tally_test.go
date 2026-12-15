@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/google/uuid"
+
 	commonParams "github.com/cloudbase/garm-provider-common/params"
 	"github.com/cloudbase/garm/cache"
 	"github.com/cloudbase/garm/params"
@@ -95,4 +97,67 @@ func (s *PoolStressTestSuite) TestBackoffHeldWithManyDeadRowsOfOtherJobs() {
 		}
 	}
 	s.Equal(0, n, "back-off of the stuck job must hold 5s after its last lock")
+}
+
+// fullPass is one consumeQueuedJobs pass with every job aged `age`, plus fake
+// queued jobs locked by another manager (they keep their tally entries alive).
+func (s *PoolStressTestSuite) fullPass(age time.Duration, fakes []int64) []params.Instance {
+	s.syncJobsFromDB()
+	other := uuid.New()
+	s.mgr.mux.Lock()
+	for id, j := range s.mgr.jobs {
+		j.UpdatedAt = time.Now().Add(-age)
+		s.mgr.jobs[id] = j
+	}
+	for _, id := range fakes {
+		s.mgr.jobs[id] = params.Job{WorkflowJobID: id, Status: "queued", LockedBy: other, UpdatedAt: time.Now()}
+	}
+	s.mgr.mux.Unlock()
+	s.Require().NoError(s.mgr.consumeQueuedJobs())
+	instances, err := s.store.ListPoolInstances(s.adminCtx, s.pool.ID, false)
+	s.Require().NoError(err)
+	return instances
+}
+
+func (s *PoolStressTestSuite) victimRunners(insts []params.Instance, victim int64) int {
+	n := 0
+	for _, in := range insts {
+		if jobIDFromLabels(in.AditionalLabels) == victim {
+			n++
+		}
+	}
+	return n
+}
+
+// TestFullTallyNeverLowersCountBelowRows: whatever the tally holds (full, or
+// the entry lost), a job whose dead row is still present keeps its delay. The
+// victim has one dead row locked 5s ago (30s delay) while the tally is full
+// of other queued jobs and another job's runner dies in the same pass.
+func (s *PoolStressTestSuite) TestFullTallyNeverLowersCountBelowRows() {
+	s.setupProviderMocks()
+	const victim, other = int64(7601), int64(7602)
+	s.queueJob(victim)
+	first := s.consumeOnce()
+	s.Require().Len(first, 1)
+	s.exhaust(first)
+	s.Require().Len(s.consumeAged(5*time.Second), 1, "victim tallied, 30s delay holds")
+	var fakes []int64
+	for i := int64(0); i < maxTalliedJobs-1; i++ {
+		fakes = append(fakes, 500000+i)
+		s.mgr.deadRunners.record(500000+i, "reaped-runner")
+	}
+	s.queueJob(other)
+	second := s.fullPass(5*time.Second, fakes)
+	s.Require().Len(second, 2, "other job gets its runner, victim still delayed")
+	s.exhaust(second)
+	third := s.fullPass(5*time.Second, fakes)
+	s.Equal(1, s.victimRunners(third, victim), "victim must not get a second runner within 30s")
+
+	// The same with the entry lost outright: only the row remains.
+	s.mgr.deadRunners.mux.Lock()
+	delete(s.mgr.deadRunners.jobs, victim)
+	s.mgr.deadRunners.mux.Unlock()
+	jr, err := s.mgr.liveJobRunners(map[int64]struct{}{})
+	s.Require().NoError(err)
+	s.GreaterOrEqual(jr.exhausted[victim], 1, "count is at least the dead rows present")
 }
