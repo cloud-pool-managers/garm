@@ -15,9 +15,13 @@
 package pool
 
 import (
+	"context"
+	"errors"
+
 	"github.com/google/uuid"
 
 	commonParams "github.com/cloudbase/garm-provider-common/params"
+	dbCommon "github.com/cloudbase/garm/database/common"
 	garmTesting "github.com/cloudbase/garm/internal/testing"
 	"github.com/cloudbase/garm/params"
 )
@@ -105,6 +109,39 @@ func (s *PoolStressTestSuite) TestLockedJobRunnerInErrorRetries() {
 	})
 	s.Require().NoError(err)
 	s.Len(s.consumeOnce(), 2, "runner out of attempts no longer serves the job")
+}
+
+// failingListStore makes ListEntityInstances fail.
+type failingListStore struct {
+	dbCommon.Store
+}
+
+func (failingListStore) ListEntityInstances(_ context.Context, _ params.ForgeEntity) ([]params.Instance, error) {
+	return nil, errors.New("list failed")
+}
+
+// TestLockedJobKeptWhenInstanceListFails: if we cannot tell whether a runner
+// exists, the job stays locked (the 10 minute fallback applies) and no runner
+// is added.
+func (s *PoolStressTestSuite) TestLockedJobKeptWhenInstanceListFails() {
+	s.setupProviderMocks()
+	s.queueJob(7005)
+
+	first := s.consumeOnce()
+	s.Require().Len(first, 1)
+	s.Require().NoError(s.store.DeleteInstance(s.adminCtx, s.pool.ID, first[0].Name))
+
+	s.mgr.store = failingListStore{Store: s.store}
+	s.syncJobsFromDB()
+	s.Require().NoError(s.mgr.consumeQueuedJobs())
+	s.mgr.store = s.store
+
+	instances, err := s.store.ListPoolInstances(s.adminCtx, s.pool.ID, false)
+	s.Require().NoError(err)
+	s.Empty(instances)
+	job, err := s.store.GetJobByID(s.adminCtx, 7005)
+	s.Require().NoError(err)
+	s.Equal(s.mgr.ID(), job.LockedBy.String(), "job stays locked")
 }
 
 // TestLockedJobRunnerPendingDeleteIsReprovisioned: a runner being torn down
