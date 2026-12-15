@@ -56,3 +56,55 @@ func (s *PoolStressTestSuite) TestRefusedJobKeepsRowFloorThenDrains() {
 	s.True(has, "tally drained: victim now recorded")
 	s.Equal(1, size)
 }
+
+// TestRefusedJobFallsBackToBaseBehaviourAfterReap pins the documented fallback
+// of a job refused by a full tally once its dead row is reaped
+// (job_unlock.go:159-162: "a refused job simply gets no remembered back-off, as
+// on PR #7"). With the tally full the job is not remembered; after
+// runnerCleanup deletes its dead row it is re-provisioned on the next pass,
+// exactly as under PR #7 (no count, so no delay), with a single runner per
+// pass, and that runner is a live one: later passes add nothing.
+//
+// The test pins the behaviour in both directions: a stricter policy (the job
+// waiting after the reap) or a looser one (several runners per pass, or the
+// live runner ignored) fails it. If the fallback is ever bounded on purpose,
+// update this test with the change.
+func (s *PoolStressTestSuite) TestRefusedJobFallsBackToBaseBehaviourAfterReap() {
+	s.setupProviderMocks()
+	const victim = int64(7901)
+	var fakes []int64
+	for i := int64(0); i < maxTalliedJobs; i++ {
+		fakes = append(fakes, 600000+i)
+		s.mgr.deadRunners.record(600000+i, "reaped-runner")
+	}
+	s.queueJob(victim)
+	first := s.fullPass(time.Minute, fakes)
+	s.Require().Equal(1, s.victimRunners(first, victim))
+	s.exhaust(first)
+	second := s.fullPass(5*time.Second, fakes)
+	s.Require().Equal(1, s.victimRunners(second, victim), "dead row still present: row floor")
+
+	// runnerCleanup reaps the dead row.
+	for _, in := range second {
+		if jobIDFromLabels(in.AditionalLabels) == victim {
+			s.Require().NoError(s.store.DeleteInstance(s.adminCtx, s.pool.ID, in.Name))
+		}
+	}
+
+	// Same as PR #7: re-provisioned on the next pass, even 5 s after its lock,
+	// with exactly one runner (no storm within the pass)...
+	third := s.fullPass(5*time.Second, fakes)
+	s.Equal(1, s.victimRunners(third, victim), "refused job is re-provisioned once, at the base delay")
+	// ...and that runner is live: further passes add no runner.
+	for i := 0; i < 3; i++ {
+		again := s.fullPass(5*time.Second, fakes)
+		s.Equal(1, s.victimRunners(again, victim), "no further runner while the new one is live")
+	}
+	// The job is still not remembered: the table stays full of the others.
+	s.mgr.deadRunners.mux.Lock()
+	_, has := s.mgr.deadRunners.jobs[victim]
+	size := len(s.mgr.deadRunners.jobs)
+	s.mgr.deadRunners.mux.Unlock()
+	s.False(has, "refused job stays out of the full tally")
+	s.Equal(maxTalliedJobs, size)
+}
