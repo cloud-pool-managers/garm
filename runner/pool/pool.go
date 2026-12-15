@@ -2281,6 +2281,22 @@ func (r *basePoolManager) consumeQueuedJobs() error {
 	slog.DebugContext(
 		r.ctx, "found queued jobs",
 		"job_count", len(queued))
+	// Jobs we locked whose runner is gone (create failed for good, runner
+	// deleted) are unlocked at once. One query per pass, not per job. If it
+	// fails we fall back to the 10 minute unlock below.
+	var liveRunners map[int64]struct{}
+	for _, job := range queued {
+		if job.LockedBy.String() == r.ID() {
+			live, err := r.liveJobRunners()
+			if err != nil {
+				slog.With(slog.Any("error", err)).ErrorContext(
+					r.ctx, "could not list runners to find orphaned job locks")
+			} else {
+				liveRunners = live
+			}
+			break
+		}
+	}
 	addedRunners := 0
 	for _, job := range queued {
 		if job.LockedBy != uuid.Nil && job.LockedBy.String() != r.ID() {
@@ -2298,6 +2314,23 @@ func (r *basePoolManager) consumeQueuedJobs() error {
 				r.ctx, "job backoff not reached", "backoff_interval", r.controllerInfo.MinimumJobAgeBackoff,
 				"job_id", job.WorkflowJobID)
 			continue
+		}
+
+		if job.LockedBy.String() == r.ID() && liveRunners != nil {
+			if _, ok := liveRunners[job.WorkflowJobID]; !ok {
+				// We locked this job but no runner that can serve it exists
+				// any more. Do not wait for the 10 minute fallback.
+				if err := r.store.UnlockJob(r.ctx, job.WorkflowJobID, r.ID()); err != nil {
+					slog.With(slog.Any("error", err)).ErrorContext(
+						r.ctx, "failed to unlock job whose runner is gone",
+						"job_id", job.WorkflowJobID)
+					continue
+				}
+				slog.InfoContext(
+					r.ctx, "job locked by us has no live runner; unlocked for reconsideration",
+					"job_id", job.WorkflowJobID)
+				job.LockedBy = uuid.Nil
+			}
 		}
 
 		if time.Since(job.UpdatedAt) >= time.Minute*10 {
