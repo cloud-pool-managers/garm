@@ -594,7 +594,7 @@ func (r *basePoolManager) HandleWorkflowJob(job params.WorkflowJob) error {
 
 func jobIDFromLabels(labels []string) int64 {
 	for _, lbl := range labels {
-		if strings.HasPrefix(lbl, jobLabelPrefix) {
+		if strings.HasPrefix(lbl, jobLabelPrefix+"=") {
 			trimLength := min(len(jobLabelPrefix)+1, len(lbl))
 			jobID, err := strconv.ParseInt(lbl[trimLength:], 10, 64)
 			if err != nil {
@@ -2281,6 +2281,22 @@ func (r *basePoolManager) consumeQueuedJobs() error {
 	slog.DebugContext(
 		r.ctx, "found queued jobs",
 		"job_count", len(queued))
+	// Jobs we locked whose runner is gone (create failed for good, runner
+	// deleted) are unlocked at once. One query per pass, not per job. If it
+	// fails we fall back to the 10 minute unlock below.
+	var liveRunners *jobRunners
+	for _, job := range queued {
+		if job.LockedBy.String() == r.ID() {
+			live, err := r.liveJobRunners()
+			if err != nil {
+				slog.With(slog.Any("error", err)).ErrorContext(
+					r.ctx, "could not list runners to find orphaned job locks")
+			} else {
+				liveRunners = live
+			}
+			break
+		}
+	}
 	addedRunners := 0
 	for _, job := range queued {
 		if job.LockedBy != uuid.Nil && job.LockedBy.String() != r.ID() {
@@ -2298,6 +2314,12 @@ func (r *basePoolManager) consumeQueuedJobs() error {
 				r.ctx, "job backoff not reached", "backoff_interval", r.controllerInfo.MinimumJobAgeBackoff,
 				"job_id", job.WorkflowJobID)
 			continue
+		}
+
+		if job.LockedBy.String() == r.ID() && liveRunners != nil && r.releaseOrphanedJob(job, liveRunners) {
+			// We locked this job but no runner that can serve it exists
+			// any more. Do not wait for the 10 minute fallback.
+			job.LockedBy = uuid.Nil
 		}
 
 		if time.Since(job.UpdatedAt) >= time.Minute*10 {
