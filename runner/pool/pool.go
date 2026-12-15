@@ -177,6 +177,9 @@ type basePoolManager struct {
 	managerIsRunning   bool
 	managerErrorReason string
 
+	// deadRunners keeps the per-job dead-runner tally across runnerCleanup.
+	deadRunners deadRunnerTally
+
 	mux     sync.Mutex
 	wg      *sync.WaitGroup
 	backoff locking.InstanceDeleteBackoff
@@ -2285,9 +2288,16 @@ func (r *basePoolManager) consumeQueuedJobs() error {
 	// deleted) are unlocked at once. One query per pass, not per job. If it
 	// fails we fall back to the 10 minute unlock below.
 	var liveRunners *jobRunners
+	stillQueued := make(map[int64]struct{}, len(queued))
+	for _, job := range queued {
+		stillQueued[job.WorkflowJobID] = struct{}{}
+	}
+	// Forget the back-off of jobs that left the queue. Done before the listing
+	// below so a stale entry can never outlive its job.
+	r.deadRunners.prune(stillQueued)
 	for _, job := range queued {
 		if job.LockedBy.String() == r.ID() {
-			live, err := r.liveJobRunners()
+			live, err := r.liveJobRunners(stillQueued)
 			if err != nil {
 				slog.With(slog.Any("error", err)).ErrorContext(
 					r.ctx, "could not list runners to find orphaned job locks")
