@@ -594,7 +594,7 @@ func (r *basePoolManager) HandleWorkflowJob(job params.WorkflowJob) error {
 
 func jobIDFromLabels(labels []string) int64 {
 	for _, lbl := range labels {
-		if strings.HasPrefix(lbl, jobLabelPrefix) {
+		if strings.HasPrefix(lbl, jobLabelPrefix+"=") {
 			trimLength := min(len(jobLabelPrefix)+1, len(lbl))
 			jobID, err := strconv.ParseInt(lbl[trimLength:], 10, 64)
 			if err != nil {
@@ -2284,7 +2284,7 @@ func (r *basePoolManager) consumeQueuedJobs() error {
 	// Jobs we locked whose runner is gone (create failed for good, runner
 	// deleted) are unlocked at once. One query per pass, not per job. If it
 	// fails we fall back to the 10 minute unlock below.
-	var liveRunners map[int64]struct{}
+	var liveRunners *jobRunners
 	for _, job := range queued {
 		if job.LockedBy.String() == r.ID() {
 			live, err := r.liveJobRunners()
@@ -2316,21 +2316,10 @@ func (r *basePoolManager) consumeQueuedJobs() error {
 			continue
 		}
 
-		if job.LockedBy.String() == r.ID() && liveRunners != nil {
-			if _, ok := liveRunners[job.WorkflowJobID]; !ok {
-				// We locked this job but no runner that can serve it exists
-				// any more. Do not wait for the 10 minute fallback.
-				if err := r.store.UnlockJob(r.ctx, job.WorkflowJobID, r.ID()); err != nil {
-					slog.With(slog.Any("error", err)).ErrorContext(
-						r.ctx, "failed to unlock job whose runner is gone",
-						"job_id", job.WorkflowJobID)
-					continue
-				}
-				slog.InfoContext(
-					r.ctx, "job locked by us has no live runner; unlocked for reconsideration",
-					"job_id", job.WorkflowJobID)
-				job.LockedBy = uuid.Nil
-			}
+		if job.LockedBy.String() == r.ID() && liveRunners != nil && r.releaseOrphanedJob(job, liveRunners) {
+			// We locked this job but no runner that can serve it exists
+			// any more. Do not wait for the 10 minute fallback.
+			job.LockedBy = uuid.Nil
 		}
 
 		if time.Since(job.UpdatedAt) >= time.Minute*10 {
