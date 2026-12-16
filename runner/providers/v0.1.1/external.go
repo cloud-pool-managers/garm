@@ -437,6 +437,30 @@ func (e *external) Start(ctx context.Context, instance string, startParams commo
 	return nil
 }
 
+var _ common.GarbageCollector = (*external)(nil)
+
+// GarbageCollect asks the provider binary to remove the cloud objects it
+// created that are not accounted for by req.KnownInstances.
+func (e *external) GarbageCollect(ctx context.Context, req common.GarbageCollectRequest) (common.GarbageCollectResult, error) {
+	asJs := commonExternal.EncodeGarbageCollectRequest(req.KnownInstances)
+	asEnv := commonExternal.GarbageCollectEnv(e.controllerID, e.cfg.External.ConfigFile, e.environmentVariables)
+
+	var base common.ProviderBaseParams
+	e.recordOp("GarbageCollect", base)
+	out, err := e.execWithTimeout(ctx, "GarbageCollect", base, asJs, asEnv)
+	if err != nil {
+		e.recordOpFailure("GarbageCollect", base)
+		return common.GarbageCollectResult{}, garmErrors.NewProviderError("provider binary %s returned error: %s", e.execPath, err)
+	}
+	res, err := commonExternal.DecodeGarbageCollectResult(out)
+	if err != nil {
+		e.recordOpFailure("GarbageCollect", base)
+		e.recordOpError("GarbageCollect", base, metrics.ProviderErrKindDecode)
+		return common.GarbageCollectResult{}, err
+	}
+	return res, nil
+}
+
 func (e *external) AsParams() params.Provider {
 	return params.Provider{
 		Name:         e.cfg.Name,

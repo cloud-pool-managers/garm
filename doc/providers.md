@@ -68,6 +68,27 @@ When the timeout is exceeded, the binary is killed and the operation fails.
 > [!IMPORTANT]
 > For instance creation, the effective deadline is the smaller of `exec_timeout_seconds` and the pool or scale set's `runner_bootstrap_timeout`. If you set `exec_timeout_seconds`, keep it below your bootstrap timeouts — a create that is allowed to outlive the bootstrap timeout only produces a runner that is already considered failed. A value of `0` (the default) leaves non-create operations unbounded.
 
+## Garbage-collecting orphan cloud objects
+
+A provider can leak cloud objects (volumes, ports, floating IPs) that no GARM instance refers to any more, for example when a create is aborted midway. Providers that implement the `GarbageCollect` command (see [Writing an external provider](/doc/external_provider.md#garbagecollect)) can be asked to reap them periodically. This is opt-in, per provider, with `garbage_collect_interval` in the `[[provider]]` table:
+
+```toml
+[[provider]]
+  name = "openstack"
+  provider_type = "external"
+  garbage_collect_interval = "15m"
+  [provider.external]
+    provider_executable = "/opt/garm/providers.d/garm-provider-openstack"
+    config_file = "/etc/garm/garm-provider-openstack.toml"
+```
+
+* The value is a Go duration (`"15m"`, `"1h"`). Absent, empty or `"0"` disables the feature (the default). The minimum is `1m`; a smaller value is refused at startup.
+* GARM runs one loop per opted-in provider, at controller level. The first pass runs one interval after startup.
+* Each pass sends the provider the names of every instance GARM knows for it, across all pools and scale sets, in any status. If GARM cannot read them from the database, the pass is skipped and the provider is not called.
+* Passes of one provider never overlap, and each pass is bounded by a 10 minute timeout.
+* Reaped objects are logged at `info`, with the provider name. A failing pass is logged at `warn` and retried at the next interval; it never affects GARM.
+* A provider that does not implement `GarbageCollect` is logged and skipped. Its output is bounded (4 MiB, 10000 reaped entries).
+
 ## Listing configured providers
 
 ```bash
