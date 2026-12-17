@@ -690,11 +690,29 @@ func (s *InstancesTestSuite) TestListAllInstances() {
 	s.equalInstancesByName(s.Fixtures.Instances, instances)
 }
 
+// With a page smaller than the table, every instance is returned exactly once.
+func (s *InstancesTestSuite) TestListAllInstancesSeveralPages() {
+	old := instanceListBatchSize
+	instanceListBatchSize = 2
+	defer func() { instanceListBatchSize = old }()
+	s.Require().Greater(len(s.Fixtures.Instances), 2)
+
+	instances, err := s.Store.ListAllInstances(s.adminCtx)
+
+	s.Require().Nil(err)
+	s.equalInstancesByName(s.Fixtures.Instances, instances)
+	seen := map[string]bool{}
+	for _, inst := range instances {
+		s.Require().False(seen[inst.ID], "instance listed twice")
+		seen[inst.ID] = true
+	}
+}
+
 func (s *InstancesTestSuite) TestListAllInstancesDBFetchErr() {
 	s.Fixtures.SQLMock.ExpectBegin()
 	s.Fixtures.SQLMock.
-		ExpectQuery(regexp.QuoteMeta("SELECT * FROM `instances` WHERE `instances`.`deleted_at` IS NULL LIMIT ?")).
-		WithArgs(1000).
+		ExpectQuery(regexp.QuoteMeta("SELECT * FROM `instances` WHERE instances.id > ? AND `instances`.`deleted_at` IS NULL ORDER BY instances.id LIMIT ?")).
+		WithArgs(sqlmock.AnyArg(), 1000).
 		WillReturnError(fmt.Errorf("fetch instances mock error"))
 	s.Fixtures.SQLMock.ExpectRollback()
 

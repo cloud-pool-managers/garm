@@ -477,22 +477,37 @@ func (s *sqlDatabase) updateInstance(ctx context.Context, instanceName string, p
 	return inst, nil
 }
 
+// instanceListBatchSize is the page size of listInstancesBatched (a variable
+// so that a test can force several pages).
+var instanceListBatchSize = 1000
+
 // listInstancesBatched is a helper function that retrieves instances in batches
 // and converts them to params.Instance. It accepts a query modifier function
 // to customize the base query (e.g., add WHERE clauses).
-func (s *sqlDatabase) listInstancesBatched(ctx context.Context, queryModifier func(*gorm.DB) *gorm.DB) ([]params.Instance, error) {
+//
+// With keyset set, pages follow the primary key (ORDER BY id, id > last): a row
+// that exists for the whole listing is never skipped, whatever is inserted or
+// deleted meanwhile. Without it the historical LIMIT/OFFSET paging is kept,
+// unchanged, for the callers that depend on the database's natural order.
+func (s *sqlDatabase) listInstancesBatched(ctx context.Context, keyset bool, queryModifier func(*gorm.DB) *gorm.DB) ([]params.Instance, error) {
 	ret := []params.Instance{}
 	err := s.conn.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		batchSize := 1000
+		batchSize := instanceListBatchSize
 		offset := 0
+		lastID := uuid.Nil
 		for {
 			var batch []Instance
 
-			// Start with base query and apply modifier
-			query := tx.Limit(batchSize).Offset(offset).
+			query := tx.Limit(batchSize).
 				Preload("Pool").
 				Preload("ScaleSet").
 				Preload("Job")
+			if keyset {
+				// The nil UUID sorts before every other id.
+				query = query.Order("instances.id").Where("instances.id > ?", lastID)
+			} else {
+				query = query.Offset(offset)
+			}
 
 			if queryModifier != nil {
 				query = queryModifier(query)
@@ -522,7 +537,8 @@ func (s *sqlDatabase) listInstancesBatched(ctx context.Context, queryModifier fu
 				}
 				ret = append(ret, converted)
 			}
-			offset += len(batch)
+			lastID = batch[len(batch)-1].ID
+			offset += batchSize
 		}
 		return nil
 	})
@@ -535,7 +551,7 @@ func (s *sqlDatabase) ListPoolInstances(ctx context.Context, poolID string, outd
 		return nil, fmt.Errorf("error parsing id: %w", runnerErrors.ErrBadRequest)
 	}
 
-	ret, err := s.listInstancesBatched(ctx, func(query *gorm.DB) *gorm.DB {
+	ret, err := s.listInstancesBatched(ctx, false, func(query *gorm.DB) *gorm.DB {
 		q := query.Where("pool_id = ?", u)
 		if outdatedOnly {
 			q = q.Where("instances.generation < (SELECT pools.generation FROM pools WHERE pools.id = instances.pool_id)")
@@ -549,7 +565,7 @@ func (s *sqlDatabase) ListPoolInstances(ctx context.Context, poolID string, outd
 }
 
 func (s *sqlDatabase) ListAllInstances(ctx context.Context) ([]params.Instance, error) {
-	ret, err := s.listInstancesBatched(ctx, nil)
+	ret, err := s.listInstancesBatched(ctx, true, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list all instances: %w", err)
 	}

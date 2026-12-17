@@ -202,11 +202,6 @@ func initInfrastructure(ctx context.Context, cfg *config.Config, hub *websocket.
 		return nil, fmt.Errorf("starting provider worker: %w", err)
 	}
 
-	// One orphan garbage collection loop per opted-in provider, at
-	// controller level (see workers/providergc).
-	gcWorker := providergc.NewWorker(ctx, db, loadedProviders, cfg.Providers)
-	gcWorker.Start()
-
 	entityCtrl, err := entity.NewController(ctx, db, loadedProviders)
 	if err != nil {
 		return nil, fmt.Errorf("creating entity controller: %w", err)
@@ -219,6 +214,12 @@ func initInfrastructure(ctx context.Context, cfg *config.Config, hub *websocket.
 	if err := rnr.Start(); err != nil {
 		return nil, fmt.Errorf("starting runner: %w", err)
 	}
+
+	// One orphan garbage collection loop per opted-in provider, at
+	// controller level (see workers/providergc). Started last, once nothing
+	// below can fail, so that no loop is left running by an error return.
+	gcWorker := providergc.NewWorker(ctx, db, loadedProviders, cfg.Providers)
+	gcWorker.Start()
 
 	return &serverComponents{
 		db:             db,

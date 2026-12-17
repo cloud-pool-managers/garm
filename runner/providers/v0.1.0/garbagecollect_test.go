@@ -21,6 +21,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -69,7 +70,10 @@ printf '%s|%s|%s|%s|%s' "$GARM_COMMAND" "$GARM_CONTROLLER_ID" "$GARM_PROVIDER_CO
 /bin/cat > "@DIR@/stdin"
 printf '{"reaped":[{"kind":"volume","id":"v1","name":"n","reason":"orphan"}],"skipped":2}'
 `)
-	res, err := gc.GarbageCollect(context.Background(), common.GarbageCollectRequest{KnownInstances: []string{"a", "b"}})
+	res, err := gc.GarbageCollect(context.Background(), common.GarbageCollectRequest{
+		KnownInstances: []string{"a", "b"},
+		SnapshotTime:   time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC),
+	})
 	require.NoError(t, err)
 	require.Len(t, res.Reaped, 1)
 	require.Equal(t, 2, res.Skipped)
@@ -79,7 +83,7 @@ printf '{"reaped":[{"kind":"volume","id":"v1","name":"n","reason":"orphan"}],"sk
 	require.Equal(t, "GarbageCollect|ctrl-1|"+filepath.Join(dir, "cfg.toml")+"|v0.1.0|unset", string(env))
 	stdin, err := os.ReadFile(filepath.Join(dir, "stdin"))
 	require.NoError(t, err)
-	require.JSONEq(t, `{"known_instances":["a","b"]}`, string(stdin))
+	require.JSONEq(t, `{"known_instances":["a","b"],"snapshot_time":"2026-12-17T09:00:00Z"}`, string(stdin))
 }
 
 func TestGarbageCollectProviderFailure(t *testing.T) {

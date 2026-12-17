@@ -19,6 +19,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -120,9 +121,62 @@ func TestKnownInstancesAcrossEntitiesPoolsAndScaleSets(t *testing.T) {
 		inst("org-pool-a", "os", true, false), // duplicate
 		{Name: "", ProviderName: "os"},
 	}
-	require.Equal(t, []string{"ent-scaleset", "org-pool-a", "repo-pool-b"}, knownInstances(all, "os"))
-	require.Equal(t, []string{"other-provider"}, knownInstances(all, "lxd"))
-	require.Empty(t, knownInstances(all, "none"))
+	// Every provider's runners are listed: two [[provider]] entries on one
+	// tenancy, or a renamed provider, must not reap each other's objects.
+	require.Equal(t, []string{"ent-scaleset", "org-pool-a", "other-provider", "repo-pool-b"}, knownInstances(all))
+}
+
+// The list sent to a provider holds the runners of the others too.
+func TestRequestCarriesEveryProvidersInstances(t *testing.T) {
+	p := &fakeProvider{}
+	l := &fakeLister{items: []params.Instance{inst("mine", "os", true, false), inst("theirs", "lxd", true, false)}}
+	w := newTestWorker(t, l, map[string]common.Provider{"os": p}, []config.Provider{cfgFor("os", "1m")})
+	require.True(t, w.runPass(w.targets[0]))
+	require.Equal(t, []string{"mine", "theirs"}, p.last().KnownInstances)
+}
+
+// The snapshot time is taken BEFORE the instances are read, in UTC.
+func TestSnapshotTimeIsTakenBeforeTheRead(t *testing.T) {
+	p := &fakeProvider{}
+	var order []string
+	l := &orderLister{order: &order}
+	w := newTestWorker(t, l, map[string]common.Provider{"os": p}, []config.Provider{cfgFor("os", "1m")})
+	at := time.Date(2026, 12, 17, 10, 0, 0, 0, time.FixedZone("x", 3600))
+	w.now = func() time.Time { order = append(order, "now"); return at }
+	require.True(t, w.runPass(w.targets[0]))
+	require.Equal(t, []string{"now", "list"}, order)
+	require.True(t, p.last().SnapshotTime.Equal(at))
+	require.Equal(t, time.UTC, p.last().SnapshotTime.Location())
+}
+
+type orderLister struct{ order *[]string }
+
+func (o *orderLister) ListAllInstances(_ context.Context) ([]params.Instance, error) {
+	*o.order = append(*o.order, "list")
+	return nil, nil
+}
+
+// A failing provider is logged at warn once, then at debug until a pass
+// succeeds again.
+func TestProviderFailureWarnsOnceThenDebug(t *testing.T) {
+	logs := captureLogs(t)
+	p := &fakeProvider{err: errors.New("no such command")}
+	w := newTestWorker(t, &fakeLister{}, map[string]common.Provider{"os": p}, []config.Provider{cfgFor("os", "1m")})
+	require.True(t, w.runPass(w.targets[0]))
+	require.True(t, w.runPass(w.targets[0]))
+	out := logs.String()
+	require.Equal(t, 1, strings.Count(out, "level=WARN msg=\"garbage collection failed\""))
+	require.Equal(t, 1, strings.Count(out, "level=DEBUG msg=\"garbage collection failed\""))
+
+	p.mu.Lock()
+	p.err = nil
+	p.mu.Unlock()
+	require.True(t, w.runPass(w.targets[0]))
+	p.mu.Lock()
+	p.err = errors.New("again")
+	p.mu.Unlock()
+	require.True(t, w.runPass(w.targets[0]))
+	require.Equal(t, 2, strings.Count(logs.String(), "level=WARN msg=\"garbage collection failed\""))
 }
 
 func TestKnownInstancesKeepsEveryStatus(t *testing.T) {
@@ -132,7 +186,7 @@ func TestKnownInstancesKeepsEveryStatus(t *testing.T) {
 		i.Status = st
 		all = append(all, i)
 	}
-	require.Len(t, knownInstances(all, "os"), len(all))
+	require.Len(t, knownInstances(all), len(all))
 }
 
 func newTestWorker(t *testing.T, l InstanceLister, provs map[string]common.Provider, cfgs []config.Provider) *Worker {
@@ -301,6 +355,6 @@ func TestTwoProvidersAreIndependent(t *testing.T) {
 	for _, tg := range w.targets {
 		w.runPass(tg)
 	}
-	require.Equal(t, []string{"x"}, a.last().KnownInstances)
-	require.Equal(t, []string{"y"}, b.last().KnownInstances)
+	require.Equal(t, []string{"x", "y"}, a.last().KnownInstances)
+	require.Equal(t, []string{"x", "y"}, b.last().KnownInstances)
 }

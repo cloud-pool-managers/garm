@@ -17,9 +17,8 @@
 //
 // There is exactly one loop per opted-in provider, at controller level, and
 // not one per pool manager: the list of known runners handed to the provider
-// must cover every entity (organization, repository, enterprise), pool and
-// scale set that uses it, in any status, or one entity's pass would reap the
-// objects of another.
+// must cover every runner GARM tracks (every provider, entity, pool and scale
+// set, in any status), or one pass would reap the objects of another.
 package providergc
 
 import (
@@ -51,6 +50,8 @@ type target struct {
 	interval time.Duration
 	gc       common.GarbageCollector
 	running  atomic.Bool
+	// failing is set after a failed pass, until one succeeds.
+	failing atomic.Bool
 }
 
 // Worker owns the garbage collection loops.
@@ -60,6 +61,7 @@ type Worker struct {
 	lister      InstanceLister
 	targets     []*target
 	passTimeout time.Duration
+	now         func() time.Time
 	wg          sync.WaitGroup
 }
 
@@ -71,7 +73,7 @@ type Worker struct {
 // get here anyway it is logged and that provider is left out, never called.
 func NewWorker(ctx context.Context, lister InstanceLister, providers map[string]common.Provider, cfgs []config.Provider) *Worker {
 	wctx, cancel := context.WithCancel(ctx)
-	w := &Worker{ctx: wctx, cancel: cancel, lister: lister, passTimeout: DefaultPassTimeout}
+	w := &Worker{ctx: wctx, cancel: cancel, lister: lister, passTimeout: DefaultPassTimeout, now: time.Now}
 	for i := range cfgs {
 		interval, err := cfgs[i].GarbageCollectIntervalDuration()
 		if err != nil {
@@ -124,13 +126,16 @@ func (w *Worker) loop(t *target) {
 	}
 }
 
-// knownInstances returns the sorted, de-duplicated names of every instance
-// tracked for provider, across all entities, pools and scale sets.
-func knownInstances(all []params.Instance, provider string) []string {
+// knownInstances returns the sorted, de-duplicated names of EVERY instance
+// GARM tracks, whatever its provider, entity, pool or scale set. It is
+// deliberately not filtered by provider name: two [[provider]] entries may
+// share one cloud tenancy, and a provider may have been renamed, so a
+// filtered list would make each of them reap the other's runners.
+func knownInstances(all []params.Instance) []string {
 	seen := make(map[string]struct{}, len(all))
 	names := make([]string, 0, len(all))
 	for _, inst := range all {
-		if inst.ProviderName != provider || inst.Name == "" {
+		if inst.Name == "" {
 			continue
 		}
 		if _, ok := seen[inst.Name]; ok {
@@ -161,6 +166,10 @@ func (w *Worker) runPass(t *target) (called bool) {
 	ctx, cancel := context.WithTimeout(w.ctx, w.passTimeout)
 	defer cancel()
 
+	// The snapshot time is taken BEFORE the instances are read: a runner
+	// created after it may be missing from the list while alive, and the
+	// provider must not reap anything created after this instant.
+	snapshot := w.now().UTC()
 	all, err := w.lister.ListAllInstances(ctx)
 	if err != nil {
 		// Never send an empty or partial list: the provider would treat
@@ -169,11 +178,19 @@ func (w *Worker) runPass(t *target) (called bool) {
 		return false
 	}
 
-	res, err := t.gc.GarbageCollect(ctx, common.GarbageCollectRequest{KnownInstances: knownInstances(all, t.name)})
+	res, err := t.gc.GarbageCollect(ctx, common.GarbageCollectRequest{KnownInstances: knownInstances(all), SnapshotTime: snapshot})
 	if err != nil {
-		slog.WarnContext(ctx, "garbage collection failed", "provider", t.name, "error", err)
+		// Warn on the first failure, then stay quiet (debug) until a pass
+		// succeeds again, so a provider that cannot garbage collect does
+		// not flood the log every interval.
+		level := slog.LevelDebug
+		if t.failing.CompareAndSwap(false, true) {
+			level = slog.LevelWarn
+		}
+		slog.Log(ctx, level, "garbage collection failed", "provider", t.name, "error", err)
 		return true
 	}
+	t.failing.Store(false)
 	for _, r := range res.Reaped {
 		slog.InfoContext(ctx, "garbage collected orphan object", "provider", t.name, "kind", r.Kind, "id", r.ID, "name", r.Name, "reason", r.Reason)
 	}

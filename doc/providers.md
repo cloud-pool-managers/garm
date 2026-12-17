@@ -84,10 +84,11 @@ A provider can leak cloud objects (volumes, ports, floating IPs) that no GARM in
 
 * The value is a Go duration (`"15m"`, `"1h"`). Absent, empty or `"0"` disables the feature (the default). The minimum is `1m`; a smaller value is refused at startup.
 * GARM runs one loop per opted-in provider, at controller level. The first pass runs one interval after startup.
-* Each pass sends the provider the names of every instance GARM knows for it, across all pools and scale sets, in any status. If GARM cannot read them from the database, the pass is skipped and the provider is not called.
+* Each pass sends the provider the names of every instance in the GARM database (all providers, pools and scale sets, any status) and a `snapshot_time` taken before they are read; the provider only reaps objects older than that time and than its own minimum age. If GARM cannot read them from the database, the pass is skipped and the provider is not called.
 * Passes of one provider never overlap, and each pass is bounded by a 10 minute timeout.
 * Reaped objects are logged at `info`, with the provider name. A failing pass is logged at `warn` and retried at the next interval; it never affects GARM.
-* A provider that does not implement `GarbageCollect` is logged and skipped. Its output is bounded (4 MiB, 10000 reaped entries).
+* The `GarbageCollect` command is sent to every opted-in provider. One that does not implement it fails every pass: the failure is logged at `warn` once, then at `debug` until a pass succeeds again.
+* Provider output is bounded: 4 MiB of stdout (more is an error), about 64 KiB of stderr kept, 10000 reaped entries. The provider process group is killed on timeout or shutdown.
 
 ## Listing configured providers
 

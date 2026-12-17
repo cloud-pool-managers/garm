@@ -18,17 +18,21 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/cloudbase/garm/runner/common"
 )
 
 func TestEncodeGarbageCollectRequest(t *testing.T) {
-	b := EncodeGarbageCollectRequest([]string{"a", "b"})
-	require.JSONEq(t, `{"known_instances":["a","b"]}`, string(b))
+	at := time.Date(2026, 12, 17, 11, 0, 0, 0, time.FixedZone("x", 3600))
+	b := EncodeGarbageCollectRequest(common.GarbageCollectRequest{KnownInstances: []string{"a", "b"}, SnapshotTime: at})
+	require.JSONEq(t, `{"known_instances":["a","b"],"snapshot_time":"2026-12-17T10:00:00Z"}`, string(b))
 
-	b = EncodeGarbageCollectRequest(nil)
-	require.JSONEq(t, `{"known_instances":[]}`, string(b))
+	b = EncodeGarbageCollectRequest(common.GarbageCollectRequest{SnapshotTime: at})
+	require.JSONEq(t, `{"known_instances":[],"snapshot_time":"2026-12-17T10:00:00Z"}`, string(b))
 }
 
 func TestGarbageCollectEnv(t *testing.T) {
@@ -55,17 +59,24 @@ func TestDecodeGarbageCollectResult(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, res.Reaped)
 
-	for name, in := range map[string]string{
-		"empty":      ``,
-		"garbage":    `not json`,
-		"array":      `[]`,
-		"trailing":   `{"reaped":[],"skipped":0} {"x":1}`,
-		"negative":   `{"reaped":[],"skipped":-1}`,
-		"wrong type": `{"reaped":"x","skipped":0}`,
-		"truncated":  `{"reaped":[{"kind":"v"`,
+	for name, c := range map[string]struct{ in, want string }{
+		"empty":       {``, "failed to decode"},
+		"garbage":     {`not json`, "failed to decode"},
+		"array":       {`[]`, "failed to decode"},
+		"trailing":    {`{"reaped":[],"skipped":0} {"x":1}`, "failed to decode"},
+		"extra }":     {`{"reaped":[],"skipped":0}}`, "failed to decode"},
+		"extra ]x":    {`{"reaped":[],"skipped":0}]x`, "failed to decode"},
+		"junk":        {`{"reaped":[],"skipped":0}x`, "failed to decode"},
+		"null":        {`null`, "not a JSON object"},
+		"negative":    {`{"reaped":[],"skipped":-1}`, "negative skipped"},
+		"wrong type":  {`{"reaped":"x","skipped":0}`, "reaped is not an array"},
+		"object":      {`{"reaped":{},"skipped":0}`, "reaped is not an array"},
+		"bad entry":   {`{"reaped":[1],"skipped":0}`, "cannot unmarshal"},
+		"bad skipped": {`{"reaped":[],"skipped":"x"}`, "cannot unmarshal"},
+		"truncated":   {`{"reaped":[{"kind":"v"`, "failed to decode"},
 	} {
-		_, err := DecodeGarbageCollectResult([]byte(in))
-		require.Error(t, err, name)
+		_, err := DecodeGarbageCollectResult([]byte(c.in))
+		require.ErrorContains(t, err, c.want, name)
 	}
 }
 
@@ -79,6 +90,32 @@ func TestDecodeGarbageCollectResultOutputSizeBoundary(t *testing.T) {
 
 	_, err = DecodeGarbageCollectResult(append(atLimit, ' '))
 	require.ErrorContains(t, err, "too large")
+}
+
+// Unknown fields and surrounding whitespace are tolerated.
+func TestDecodeGarbageCollectResultToleratesUnknownFieldsAndWhitespace(t *testing.T) {
+	res, err := DecodeGarbageCollectResult([]byte(" \n{\"extra\":{\"a\":[1,2]},\"skipped\":4,\"reaped\":null}\n\t "))
+	require.NoError(t, err)
+	require.Equal(t, 4, res.Skipped)
+	require.Empty(t, res.Reaped)
+}
+
+// 4 MiB of empty entries must be refused after 10000 of them, without
+// allocating anything close to the size of the document in structs.
+func TestDecodeGarbageCollectResultDoesNotAmplify(t *testing.T) {
+	var sb strings.Builder
+	sb.WriteString(`{"reaped":[`)
+	for sb.Len() < MaxGarbageCollectOutput-20 {
+		sb.WriteString(`{},`)
+	}
+	sb.WriteString(`{}],"skipped":0}`)
+	in := []byte(sb.String())
+	require.LessOrEqual(t, len(in), MaxGarbageCollectOutput)
+	allocs := testing.AllocsPerRun(1, func() {
+		_, err := DecodeGarbageCollectResult(in)
+		require.Error(t, err)
+	})
+	require.Less(t, allocs, float64(10*MaxGarbageCollectReaped))
 }
 
 func TestClipBoundary(t *testing.T) {
@@ -104,9 +141,23 @@ func TestDecodeGarbageCollectResultBounds(t *testing.T) {
 		sb.WriteString(`{"kind":"k"}`)
 	}
 	sb.WriteString(`],"skipped":0}`)
+	_, err = DecodeGarbageCollectResult([]byte(sb.String()))
+	require.ErrorContains(t, err, "reaped entries")
+
+	// Exactly the maximum is accepted.
+	sb.Reset()
+	sb.WriteString(`{"reaped":[`)
+	for i := 0; i < MaxGarbageCollectReaped; i++ {
+		if i > 0 {
+			sb.WriteByte(',')
+		}
+		sb.WriteString(`{"kind":"k"}`)
+	}
+	sb.WriteString(`],"skipped":0}`)
 	res, err := DecodeGarbageCollectResult([]byte(sb.String()))
 	require.NoError(t, err)
 	require.Len(t, res.Reaped, MaxGarbageCollectReaped)
+	require.Equal(t, len(res.Reaped), cap(res.Reaped), "the kept slice must not retain decoding capacity")
 
 	long := strings.Repeat("é", 2000)
 	res, err = DecodeGarbageCollectResult([]byte(`{"reaped":[{"kind":"` + long + `"}],"skipped":0}`))
@@ -126,6 +177,9 @@ func FuzzDecodeGarbageCollectResult(f *testing.F) {
 	f.Add([]byte(`{"reaped":[{"kind":"\ud800"}],"skipped":0}`))
 	f.Add([]byte(`[[[[[[[[[[`))
 	f.Add([]byte(`{"reaped":[],"skipped":0}trailing`))
+	f.Add([]byte(`{"reaped":[],"skipped":0}}`))
+	f.Add([]byte(`{"reaped":[],"skipped":0}]x`))
+	f.Add([]byte(`{"reaped":[{},{},{}],"extra":[{"a":1}],"skipped":2}`))
 	f.Fuzz(func(t *testing.T, in []byte) {
 		res, err := DecodeGarbageCollectResult(in)
 		if err != nil {

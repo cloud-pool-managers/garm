@@ -14,7 +14,10 @@
 
 package common
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // GarbageCollectCommand is the GARM_COMMAND value of the orphan garbage
 // collection pass. It is defined here and not in garm-provider-common, which
@@ -22,12 +25,14 @@ import "context"
 const GarbageCollectCommand = "GarbageCollect"
 
 // GarbageCollectRequest is the JSON document written to the provider's stdin.
-// KnownInstances holds the name of every runner GARM still tracks for the
-// provider, in any status, across all entities, pools and scale sets. The
-// provider must treat any cloud object it created that is not accounted for
-// by one of these names as an orphan candidate.
+// KnownInstances holds the name of every runner GARM tracks, whatever its
+// provider, status, entity, pool or scale set. SnapshotTime is taken BEFORE
+// the instances are read: a runner created after it may be missing from
+// KnownInstances while alive, so a provider must only reap objects created
+// before SnapshotTime (and older than its own minimum age).
 type GarbageCollectRequest struct {
-	KnownInstances []string `json:"known_instances"`
+	KnownInstances []string  `json:"known_instances"`
+	SnapshotTime   time.Time `json:"snapshot_time"`
 }
 
 // ReapedObject describes one cloud object a GarbageCollect pass removed.
@@ -49,6 +54,7 @@ type GarbageCollectResult struct {
 // that cannot are not forced to implement it.
 type GarbageCollector interface {
 	// GarbageCollect asks the provider to remove the cloud objects it
-	// created that are not accounted for by req.KnownInstances.
+	// created before req.SnapshotTime that are not accounted for by
+	// req.KnownInstances.
 	GarbageCollect(ctx context.Context, req GarbageCollectRequest) (GarbageCollectResult, error)
 }

@@ -111,7 +111,12 @@ func (e *external) execWithTimeout(ctx context.Context, operation string, base c
 		defer cancel()
 	}
 	start := time.Now()
-	out, err := garmExec.Exec(ctx, e.execPath, stdinData, environ)
+	execFn := garmExec.Exec
+	if operation == "GarbageCollect" {
+		// Bounded stdout/stderr and process-group kill: see ExecGarbageCollect.
+		execFn = commonExternal.ExecGarbageCollect
+	}
+	out, err := execFn(ctx, e.execPath, stdinData, environ)
 	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		e.recordOpError(operation, base, metrics.ProviderErrKindTimeout)
 		return nil, garmErrors.NewProviderError("provider binary %s timed out (context deadline exceeded)", e.execPath)
@@ -442,7 +447,7 @@ var _ common.GarbageCollector = (*external)(nil)
 // GarbageCollect asks the provider binary to remove the cloud objects it
 // created that are not accounted for by req.KnownInstances.
 func (e *external) GarbageCollect(ctx context.Context, req common.GarbageCollectRequest) (common.GarbageCollectResult, error) {
-	asJs := commonExternal.EncodeGarbageCollectRequest(req.KnownInstances)
+	asJs := commonExternal.EncodeGarbageCollectRequest(req)
 	asEnv := commonExternal.GarbageCollectEnv(e.controllerID, e.cfg.External.ConfigFile, e.environmentVariables)
 
 	var base common.ProviderBaseParams
