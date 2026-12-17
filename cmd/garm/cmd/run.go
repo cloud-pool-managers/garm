@@ -53,6 +53,7 @@ import (
 	jobsWorker "github.com/cloudbase/garm/workers/jobs"
 	metricsWorker "github.com/cloudbase/garm/workers/metrics"
 	"github.com/cloudbase/garm/workers/provider"
+	"github.com/cloudbase/garm/workers/providergc"
 	"github.com/cloudbase/garm/workers/websocket/agent"
 	wsMetrics "github.com/cloudbase/garm/workers/websocket/metrics"
 )
@@ -73,6 +74,7 @@ type serverComponents struct {
 	jobRetention   *jobsWorker.Worker
 	metricsWorker  *metricsWorker.Worker
 	providerWorker *provider.Provider
+	gcWorker       *providergc.Worker
 	entityCtrl     *entity.Controller
 	runner         *runner.Runner
 }
@@ -213,6 +215,12 @@ func initInfrastructure(ctx context.Context, cfg *config.Config, hub *websocket.
 		return nil, fmt.Errorf("starting runner: %w", err)
 	}
 
+	// One orphan garbage collection loop per opted-in provider, at
+	// controller level (see workers/providergc). Started last, once nothing
+	// below can fail, so that no loop is left running by an error return.
+	gcWorker := providergc.NewWorker(ctx, db, loadedProviders, cfg.Providers)
+	gcWorker.Start()
+
 	return &serverComponents{
 		db:             db,
 		hub:            hub,
@@ -222,6 +230,7 @@ func initInfrastructure(ctx context.Context, cfg *config.Config, hub *websocket.
 		jobRetention:   jobRetention,
 		metricsWorker:  mWorker,
 		providerWorker: providerWorker,
+		gcWorker:       gcWorker,
 		entityCtrl:     entityCtrl,
 		runner:         rnr,
 	}, nil
@@ -362,6 +371,9 @@ func shutdownComponents(comp *serverComponents) {
 	if err := comp.entityCtrl.Stop(); err != nil {
 		slog.With(slog.Any("error", err)).Error("failed to stop entity controller")
 	}
+
+	slog.Info("shutting down provider garbage collection worker")
+	comp.gcWorker.Stop()
 
 	slog.Info("shutting down provider worker")
 	if err := comp.providerWorker.Stop(); err != nil {

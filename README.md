@@ -15,6 +15,10 @@
 > range upstream (currently `v0.2.x`) is not expected to reach, so a fork tag cannot collide
 > with an upstream tag. The release notes name the upstream commit each release is based on.
 > Each release attaches `SHA256SUMS`.
+>
+> **Orphan garbage collection.** A provider can opt in (`garbage_collect_interval` in its
+> `[[provider]]` table) to be asked periodically to reap cloud objects no instance refers to
+> (`GarbageCollect` command). See [providers](/doc/providers.md#garbage-collecting-orphan-cloud-objects).
 
 [![Go Tests](https://github.com/cloudbase/garm/actions/workflows/go-tests.yml/badge.svg)](https://github.com/cloudbase/garm/actions/workflows/go-tests.yml)
 [![slack](https://img.shields.io/badge/slack-garm-brightgreen.svg?logo=slack)](https://inviter.co/garm)

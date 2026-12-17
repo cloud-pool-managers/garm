@@ -272,13 +272,44 @@ type Provider struct {
 	// DisableJITConfig explicitly disables JIT configuration and forces runner registration
 	// tokens to be used. This may happen if a provider has not yet been updated to support
 	// JIT configuration.
-	DisableJITConfig bool     `toml:"disable_jit_config" json:"disable-jit-config"`
-	External         External `toml:"external" json:"external"`
+	DisableJITConfig bool `toml:"disable_jit_config" json:"disable-jit-config"`
+	// GarbageCollectInterval opts the provider in to periodic orphan garbage
+	// collection: every interval, GARM runs the provider's GarbageCollect
+	// command, handing it the names of every runner GARM tracks for it. It is
+	// a Go duration string such as "15m". Empty or "0" (the default) disables
+	// the pass; any other value must be at least MinGarbageCollectInterval.
+	GarbageCollectInterval string   `toml:"garbage_collect_interval" json:"garbage-collect-interval"`
+	External               External `toml:"external" json:"external"`
+}
+
+// MinGarbageCollectInterval is the shortest garbage collection interval
+// accepted. Each pass lists every instance in the database and runs the
+// provider binary once.
+const MinGarbageCollectInterval = time.Minute
+
+// GarbageCollectIntervalDuration returns the parsed garbage collection
+// interval. A zero duration means the provider did not opt in.
+func (p *Provider) GarbageCollectIntervalDuration() (time.Duration, error) {
+	if p.GarbageCollectInterval == "" || p.GarbageCollectInterval == "0" {
+		return 0, nil
+	}
+	d, err := time.ParseDuration(p.GarbageCollectInterval)
+	if err != nil {
+		return 0, fmt.Errorf("invalid garbage_collect_interval: %w", err)
+	}
+	if d < MinGarbageCollectInterval {
+		return 0, fmt.Errorf("invalid garbage_collect_interval %q: must be 0 (disabled) or at least %s", p.GarbageCollectInterval, MinGarbageCollectInterval)
+	}
+	return d, nil
 }
 
 func (p *Provider) Validate() error {
 	if p.Name == "" {
 		return fmt.Errorf("missing provider name")
+	}
+
+	if _, err := p.GarbageCollectIntervalDuration(); err != nil {
+		return err
 	}
 
 	switch p.ProviderType {

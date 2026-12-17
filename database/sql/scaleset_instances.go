@@ -72,7 +72,7 @@ func (s *sqlDatabase) CreateScaleSetInstance(ctx context.Context, scaleSetID uin
 }
 
 func (s *sqlDatabase) ListScaleSetInstances(ctx context.Context, scalesetID uint, outdatedOnly bool) ([]params.Instance, error) {
-	ret, err := s.listInstancesBatched(ctx, func(query *gorm.DB) *gorm.DB {
+	ret, err := s.listInstancesBatched(ctx, false, func(query *gorm.DB) *gorm.DB {
 		q := query.Where("scale_set_fk_id = ?", scalesetID)
 		if outdatedOnly {
 			q = q.Where("instances.generation < (SELECT scale_sets.generation FROM scale_sets WHERE scale_sets.id = instances.scale_set_fk_id)")

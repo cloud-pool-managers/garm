@@ -93,6 +93,7 @@ The operations that a provider must implement are described in the `Provider` [i
 * RemoveAllInstances
 * Stop
 * Start
+* GarbageCollect (optional, opt-in with `garbage_collect_interval`, see [providers](/doc/providers.md#garbage-collecting-orphan-cloud-objects))
 
 ## CreateInstance
 
@@ -338,3 +339,40 @@ Available environment variables:
 On success, no output is expected.
 
 On failure, a non-zero exit code is expected.
+
+## GarbageCollect
+
+Optional. When the provider is configured with `garbage_collect_interval`, GARM runs this command periodically so the provider can delete cloud objects that no GARM instance refers to (leaked volumes, ports, ...).
+
+The environment variables set for this command are:
+
+* GARM_COMMAND (`GarbageCollect`)
+* GARM_CONTROLLER_ID
+* GARM_PROVIDER_CONFIG_FILE
+* GARM_INTERFACE_VERSION
+
+`GARM_POOL_ID` is NOT set: the pass is not tied to a pool.
+
+On standard input, GARM sends the names (GARM instance names, as passed to `CreateInstance`) of EVERY instance in its database, whatever its provider, pool or scale set and in any status, and the time at which the list was taken:
+
+```json
+{"known_instances": ["8f6c1c0e-...", "runner-1"], "snapshot_time": "2026-12-17T09:00:00Z"}
+```
+
+`snapshot_time` is RFC 3339, UTC, and is taken BEFORE the list is read from the database. An instance created after that moment is not in the list, so a provider MUST:
+
+* reap only objects that were created before `snapshot_time` AND are older than a provider-side minimum age (a create in flight leaves objects the database does not yet reference);
+* refuse to run, with a non-zero exit code and nothing on stdout, when `snapshot_time` is missing or is not a valid RFC 3339 time;
+* ignore unknown fields, which GARM may add later.
+
+An object created by this controller whose instance name is not in the list, and which passes both age checks, is an orphan.
+
+On success the exit code is 0 and standard output holds:
+
+```json
+{"reaped": [{"kind": "volume", "id": "...", "name": "...", "reason": "no instance"}], "skipped": 0}
+```
+
+`skipped` counts objects that looked orphaned but were left alone. GARM refuses output larger than 4 MiB, keeps at most 10000 `reaped` entries and clips long fields.
+
+On failure, a non-zero exit code is expected. GARM logs a warning and tries again at the next interval.
