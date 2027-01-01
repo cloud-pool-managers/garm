@@ -12,6 +12,7 @@ import (
 
 	commonParams "github.com/cloudbase/garm-provider-common/params"
 
+	"github.com/cloudbase/garm/database/watcher"
 	garmTesting "github.com/cloudbase/garm/internal/testing"
 	"github.com/cloudbase/garm/params"
 )
@@ -35,6 +36,8 @@ func systemTemplates(t *testing.T, ctx context.Context, db *sqlDatabase) map[str
 }
 
 func TestSeedAddsOpenBSDTemplate(t *testing.T) {
+	watcher.InitWatcher(context.Background())
+	defer watcher.CloseWatcher()
 	db := newTestDB(t).(*sqlDatabase)
 	ctx := garmTesting.ImpersonateAdminContext(context.Background(), db, t)
 
@@ -56,6 +59,8 @@ func TestSeedAddsOpenBSDTemplate(t *testing.T) {
 
 // Every step of adding the template reports its own failure.
 func TestSeedReportsOpenBSDTemplateErrors(t *testing.T) {
+	watcher.InitWatcher(context.Background())
+	defer watcher.CloseWatcher()
 	db := newTestDB(t).(*sqlDatabase)
 	ctx := garmTesting.ImpersonateAdminContext(context.Background(), db, t)
 	require.NoError(t, db.DeleteTemplate(ctx, systemTemplates(t, ctx, db)["github_openbsd"].ID))
@@ -85,6 +90,8 @@ func TestSeedReportsOpenBSDTemplateErrors(t *testing.T) {
 // A database seeded before OpenBSD was supported gets the new template, and
 // nothing it already holds is touched.
 func TestSeedUpgradesExistingDatabase(t *testing.T) {
+	watcher.InitWatcher(context.Background())
+	defer watcher.CloseWatcher()
 	db := newTestDB(t).(*sqlDatabase)
 	ctx := garmTesting.ImpersonateAdminContext(context.Background(), db, t)
 
