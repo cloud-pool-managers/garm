@@ -14,7 +14,10 @@
 
 package runner
 
-import "github.com/cloudbase/garm-provider-common/params"
+import (
+	"github.com/cloudbase/garm-provider-common/params"
+	garmParams "github.com/cloudbase/garm/params"
+)
 
 type HookTargetType string
 
@@ -29,6 +32,8 @@ var (
 	supportedOSType map[params.OSType]struct{} = map[params.OSType]struct{}{
 		params.Linux:   {},
 		params.Windows: {},
+		// GitHub only; see garmParams.CheckForgeSupportsOS.
+		garmParams.OpenBSD: {},
 	}
 
 	// These are the architectures GARM can find runner tools for. Upstream

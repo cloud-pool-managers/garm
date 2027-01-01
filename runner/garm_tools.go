@@ -36,7 +36,7 @@ var garmAgentFileTag = "category=garm-agent"
 // object is stored and looked up under. They are derived from the values
 // rather than enumerated, so the set GARM accepts is the one in
 // supportedOSType and supportedOSArch and a new architecture needs no change
-// here.
+// here. OpenBSD is refused: there is no OpenBSD build of garm-agent.
 func garmAgentOSTypeTag(osType commonParams.OSType) string {
 	return "os_type=" + string(osType)
 }
@@ -139,6 +139,9 @@ func (r *Runner) CreateGARMTool(ctx context.Context, param params.CreateGARMTool
 
 	if !IsSupportedOSType(param.OSType) {
 		return params.FileObject{}, runnerErrors.NewBadRequestError("invalid os_type %s", param.OSType)
+	}
+	if param.OSType == params.OpenBSD {
+		return params.FileObject{}, runnerErrors.NewBadRequestError("there is no garm-agent build for os_type %s", param.OSType)
 	}
 
 	if !IsSupportedArch(param.OSArch) {
@@ -272,6 +275,9 @@ func (r *Runner) DeleteGarmTool(ctx context.Context, osType, osArch string) erro
 
 	if !IsSupportedOSType(commonParams.OSType(osType)) {
 		return runnerErrors.NewBadRequestError("invalid os_type %s", osType)
+	}
+	if commonParams.OSType(osType) == params.OpenBSD {
+		return runnerErrors.NewBadRequestError("there is no garm-agent build for os_type %s", osType)
 	}
 
 	if !IsSupportedArch(commonParams.OSArch(osArch)) {

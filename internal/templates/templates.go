@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"regexp"
+	"strings"
 	"text/template"
 
 	"github.com/cloudbase/garm-provider-common/cloudconfig"
@@ -69,10 +70,16 @@ type InstallContext struct {
 func GetTemplateContent(osType commonParams.OSType, forge params.EndpointType) ([]byte, error) {
 	switch forge {
 	case params.GithubEndpointType, params.GiteaEndpointType:
-		switch osType {
-		case commonParams.Linux, commonParams.Windows:
-		default:
-			return nil, runnerErrors.NewNotFoundError("could not find template for forge %s and OS type: %q", forge, osType)
+		// OpenBSD is this fork's addition; the other types keep upstream's check.
+		if osType != params.OpenBSD {
+			switch osType {
+			case commonParams.Linux, commonParams.Windows:
+			default:
+				return nil, runnerErrors.NewNotFoundError("could not find template for forge %s and OS type: %q", forge, osType)
+			}
+		}
+		if err := params.CheckForgeSupportsOS(forge, osType); err != nil {
+			return nil, err
 		}
 	default:
 		return nil, runnerErrors.NewNotFoundError("could not find template for forge type: %q", forge)
@@ -163,6 +170,29 @@ func RenderRunnerInstallScript(tpl string, context any) ([]byte, error) {
 	return []byte(data), nil
 }
 
+// openBSDAccountRe is what useradd accepts and a quoted shell word keeps whole.
+var openBSDAccountRe = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,30}$`)
+
+// refuseLineBreaks guards the values the OpenBSD scripts read from
+// here-documents: a line break would end one and run the rest as commands.
+func refuseLineBreaks(values ...string) error {
+	for _, value := range values {
+		if strings.ContainsAny(value, "\r\n") {
+			return runnerErrors.NewBadRequestError("line break in a runner bootstrap value")
+		}
+	}
+	return nil
+}
+
+// CheckOpenBSDInstallContext refuses the values the OpenBSD install script
+// cannot hold safely. The account name is also placed inside "su -c".
+func CheckOpenBSDInstallContext(ctx InstallContext) error {
+	if !openBSDAccountRe.MatchString(ctx.RunnerUsername) {
+		return runnerErrors.NewBadRequestError("invalid runner account name %q", ctx.RunnerUsername)
+	}
+	return refuseLineBreaks(ctx.MetadataURL, ctx.CallbackURL, ctx.CallbackToken, ctx.HTTPProxy, ctx.HTTPSProxy, ctx.NoProxy)
+}
+
 func RenderRunnerInstallWrapper(ctx context.Context, osType commonParams.OSType, metadataURL, callbackURL, token string, proxyConfig commonParams.ProxyConfig) ([]byte, error) {
 	tmpl, err := template.ParseFS(Userdata, "userdata/*_wrapper.tmpl")
 	if err != nil {
@@ -197,6 +227,12 @@ func RenderRunnerInstallWrapper(ctx context.Context, osType commonParams.OSType,
 			}
 		} else {
 			slog.ErrorContext(ctx, "failed to convert CA bundle to map", "error", err)
+		}
+	}
+
+	if osType == params.OpenBSD {
+		if err := refuseLineBreaks(metadataURL, callbackURL, token, proxyConfig.HTTPProxy, proxyConfig.HTTPSProxy, proxyConfig.NoProxy); err != nil {
+			return nil, err
 		}
 	}
 

@@ -499,5 +499,45 @@ func (s *sqlDatabase) seedDefaults(ctx context.Context) error {
 		return fmt.Errorf("failed to create default templates: %w", err)
 	}
 
+	if err := s.ensureOpenBSDTemplate(ctx); err != nil {
+		return fmt.Errorf("failed to create the default openbsd template: %w", err)
+	}
+
+	return nil
+}
+
+// openBSDTemplateContent reads the embedded template. Tests replace it.
+var openBSDTemplateContent = templates.GetTemplateContent
+
+// ensureOpenBSDTemplate adds the OpenBSD system template to a database that has
+// none, including one seeded before OpenBSD was supported. It only ever adds:
+// no existing template is modified. Gitea has no OpenBSD template.
+func (s *sqlDatabase) ensureOpenBSDTemplate(ctx context.Context) error {
+	var count int64
+	q := s.conn.WithContext(ctx).Model(&Template{}).
+		Where("os_type = ? and forge_type = ? and user_id IS NULL", params.OpenBSD, params.GithubEndpointType).
+		Count(&count)
+	if q.Error != nil {
+		return fmt.Errorf("failed to count templates: %w", q.Error)
+	}
+	if count > 0 {
+		return nil
+	}
+
+	data, err := openBSDTemplateContent(params.OpenBSD, params.GithubEndpointType)
+	if err != nil {
+		return fmt.Errorf("failed to get openbsd template for github: %w", err)
+	}
+	createParams := params.CreateTemplateParams{
+		Name:        "github_openbsd",
+		Description: "Default OpenBSD runner install template for GitHub",
+		OSType:      params.OpenBSD,
+		ForgeType:   params.GithubEndpointType,
+		Data:        data,
+		IsSystem:    true,
+	}
+	if _, err := s.CreateTemplate(auth.GetAdminContext(ctx), createParams); err != nil {
+		return fmt.Errorf("failed to create github openbsd template: %w", err)
+	}
 	return nil
 }

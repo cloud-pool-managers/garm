@@ -377,6 +377,7 @@
 							>
 								<option value="linux">Linux</option>
 								<option value="windows">Windows</option>
+								<option value="openbsd">OpenBSD (GitHub only)</option>
 							</select>
 						</div>
 					</div>
@@ -491,7 +492,7 @@
 						on:change={(e) => createTemplateContent = e.detail.value}
 					/>
 					<p class="mt-2 text-sm text-gray-500 dark:text-gray-400">
-						Template content should be a {createForm.os_type === 'windows' ? 'PowerShell' : 'bash'} script for runner installation and configuration on {createForm.os_type}.
+						Template content should be a {createForm.os_type === 'windows' ? 'PowerShell' : createForm.os_type === 'openbsd' ? 'POSIX sh' : 'bash'} script for runner installation and configuration on {createForm.os_type}.
 					</p>
 				</div>
 			</div>

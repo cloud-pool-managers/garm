@@ -297,6 +297,10 @@ func (r *Runner) UpdateForgeInstancePool(ctx context.Context, forgeInstanceID, p
 		return params.Pool{}, fmt.Errorf("failed to get forge instance: %w", err)
 	}
 
+	if err := params.CheckForgeSupportsOS(entity.Credentials.ForgeType, param.OSType); err != nil {
+		return params.Pool{}, err
+	}
+
 	if param.TemplateID != nil {
 		template, err := r.findTemplate(ctx, entity, param.OSType, param.TemplateID)
 		if err != nil {

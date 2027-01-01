@@ -104,6 +104,22 @@ func (r *Runner) UpdatePoolByID(ctx context.Context, poolID string, param params
 		return params.Pool{}, fmt.Errorf("error getting entity: %w", err)
 	}
 
+	if param.OSType == params.OpenBSD {
+		// The entity derived from a pool carries no credentials.
+		full, err := r.store.GetForgeEntity(ctx, entity.EntityType, entity.ID)
+		if err != nil {
+			return params.Pool{}, fmt.Errorf("error getting entity: %w", err)
+		}
+		if err := params.CheckForgeSupportsOS(full.Credentials.ForgeType, param.OSType); err != nil {
+			return params.Pool{}, err
+		}
+		if param.TemplateID != nil {
+			if _, err := r.findTemplate(ctx, full, param.OSType, param.TemplateID); err != nil {
+				return params.Pool{}, fmt.Errorf("failed to find suitable template: %w", err)
+			}
+		}
+	}
+
 	newPool, err := r.store.UpdateEntityPool(ctx, entity, poolID, param)
 	if err != nil {
 		return params.Pool{}, fmt.Errorf("error updating pool: %w", err)

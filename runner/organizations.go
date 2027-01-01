@@ -313,6 +313,9 @@ func (r *Runner) UpdateOrgPool(ctx context.Context, orgID, poolID string, param 
 	if err != nil {
 		return params.Pool{}, fmt.Errorf("failed to get repo: %w", err)
 	}
+	if err := params.CheckForgeSupportsOS(entity.Credentials.ForgeType, param.OSType); err != nil {
+		return params.Pool{}, err
+	}
 	if param.TemplateID != nil {
 		template, err := r.findTemplate(ctx, entity, param.OSType, param.TemplateID)
 		if err != nil {

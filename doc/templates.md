@@ -1,6 +1,27 @@
 # Runner Install Templates
 
-Templates control the scripts that set up runners on new instances. GARM ships with built-in system templates for GitHub and Gitea on both Linux and Windows. You can create custom templates to modify the bootstrap process.
+Templates control the scripts that set up runners on new instances. GARM ships with built-in system templates for GitHub and Gitea on both Linux and Windows, and for GitHub on OpenBSD. You can create custom templates to modify the bootstrap process.
+
+## OpenBSD
+
+> [!WARNING]
+> No job has yet run on an OpenBSD runner set up by GARM. The bootstrap scripts are tested against stub commands, not on OpenBSD.
+
+GitHub publishes no OpenBSD runner. GARM uses [github-act-runner](https://github.com/ChristopherHX/github-act-runner), and the provider must be configured with the URL and SHA-256 of the archive to install. GARM looks up no runner tool for `openbsd`.
+
+- `--os-type openbsd` works for pools, scale sets and templates on GitHub. It is refused on Gitea: there is no runner GARM can install there.
+- Only just-in-time (JIT) runner configuration is supported.
+- The image must provide `curl`, `node`, `git` and `openssl`.
+- The provider has to support `openbsd`.
+- Changing an existing pool or scale set to `openbsd` requires `--runner-install-template` with an OpenBSD template.
+- The runner is reported idle, which ends the instance token's use, before it starts. If GARM does not accept that report, the runner is not started.
+
+Security limits:
+
+- The runner listener and its jobs share one account, so a job can read the single-use JIT configuration of its own runner.
+- The runner archive is not filtered by member path: extracting it safely rests on the pinned SHA-256.
+
+The system template `github_openbsd` is added when GARM starts on a database that has no OpenBSD system template. This also means a deleted `github_openbsd` is created again at the next start. Existing templates are never modified.
 
 ## Listing templates
 

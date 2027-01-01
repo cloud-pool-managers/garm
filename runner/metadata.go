@@ -170,14 +170,19 @@ func getLabelsForInstance(instance params.Instance) []string {
 }
 
 func (r *Runner) getRunnerInstallTemplateContext(instance params.Instance, entity params.ForgeEntity, token string, extraContext map[string]string) (cloudconfig.InstallRunnerParams, error) {
-	tools, err := cache.GetGithubToolsCache(entity.ID)
-	if err != nil {
-		return cloudconfig.InstallRunnerParams{}, fmt.Errorf("failed to get tools: %w", err)
-	}
+	// GitHub publishes no OpenBSD runner: the provider is configured with the
+	// archive to use, so there is no tool to look up here.
+	var foundTools commonParams.RunnerApplicationDownload
+	if instance.OSType != params.OpenBSD {
+		tools, err := cache.GetGithubToolsCache(entity.ID)
+		if err != nil {
+			return cloudconfig.InstallRunnerParams{}, fmt.Errorf("failed to get tools: %w", err)
+		}
 
-	foundTools, err := util.GetTools(instance.OSType, instance.OSArch, tools)
-	if err != nil {
-		return cloudconfig.InstallRunnerParams{}, fmt.Errorf("failed to find tools: %w", err)
+		foundTools, err = util.GetTools(instance.OSType, instance.OSArch, tools)
+		if err != nil {
+			return cloudconfig.InstallRunnerParams{}, fmt.Errorf("failed to find tools: %w", err)
+		}
 	}
 
 	installRunnerParams := cloudconfig.InstallRunnerParams{
@@ -368,6 +373,10 @@ func (r *Runner) GetInstanceMetadata(ctx context.Context) (params.InstanceMetada
 		ret.ExtraSpecs = specs
 	}
 
+	if instance.OSType == params.OpenBSD {
+		return ret, nil
+	}
+
 	tools, err := cache.GetGithubToolsCache(dbEntity.ID)
 	if err != nil {
 		return params.InstanceMetadata{}, fmt.Errorf("failed to find tools: %w", err)
@@ -498,6 +507,12 @@ func (r *Runner) GetRunnerInstallScript(ctx context.Context) ([]byte, error) {
 			return nil, fmt.Errorf("failed to get template: %w", err)
 		}
 		tplBytes = template.Data
+	}
+
+	if instance.OSType == params.OpenBSD {
+		if err := templates.CheckOpenBSDInstallContext(tplCtx); err != nil {
+			return nil, err
+		}
 	}
 
 	installScript, err := templates.RenderRunnerInstallScript(string(tplBytes), tplCtx)

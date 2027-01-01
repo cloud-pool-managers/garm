@@ -664,6 +664,10 @@ func (s *sqlDatabase) getOrCreateTag(tx *gorm.DB, tagName string) (Tag, error) {
 
 // nolint:gocyclo
 func (s *sqlDatabase) updatePool(tx *gorm.DB, pool Pool, param params.UpdatePoolParams) (params.Pool, int64, error) {
+	if err := params.CheckOSChange(pool.OSType, param.OSType, param.TemplateID); err != nil {
+		return params.Pool{}, 0, err
+	}
+
 	incrementGeneration := false
 	updates := make(map[string]interface{})
 
