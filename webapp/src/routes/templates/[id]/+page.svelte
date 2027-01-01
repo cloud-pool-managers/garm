@@ -677,7 +677,7 @@
 							on:save={handleUpdateTemplate}
 						/>
 						<p class="mt-2 text-sm text-gray-500 dark:text-gray-400">
-							Template content should be a {template.os_type === 'windows' ? 'PowerShell' : 'bash'} script for runner installation and configuration on {template.os_type}.
+							Template content should be a {template.os_type === 'windows' ? 'PowerShell' : template.os_type === 'openbsd' ? 'POSIX sh' : 'bash'} script for runner installation and configuration on {template.os_type}.
 						</p>
 					</div>
 				{:else}

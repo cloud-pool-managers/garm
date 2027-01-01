@@ -1,0 +1,165 @@
+#!/bin/sh
+
+# Installs github-act-runner on OpenBSD. GitHub publishes no OpenBSD runner, so
+# the provider must be configured with the URL and sha256 of a release archive;
+# it writes them to /etc/garm-runner. Only just-in-time registration is used.
+#
+# No xtrace: this script handles the GARM token and the JIT credentials.
+# OpenBSD /bin/sh is ksh: printf is not a builtin there, so no secret may be
+# handed to it (or to any other program) as an argument.
+set -eu
+umask 077
+
+# Values are read from quoted here-documents, so the shell never expands them.
+# (A here-document inside $(...) is mis-parsed by some shells.)
+IFS= read -r CALLBACK_URL <<'GARM_EOF'
+{{ .CallbackURL }}
+GARM_EOF
+IFS= read -r METADATA_URL <<'GARM_EOF'
+{{ .MetadataURL }}
+GARM_EOF
+IFS= read -r RUNNER_USER <<'GARM_EOF'
+{{ .RunnerUsername }}
+GARM_EOF
+{{- if .HTTPProxy }}
+IFS= read -r HTTP_PROXY <<'GARM_EOF'
+{{ .HTTPProxy }}
+GARM_EOF
+http_proxy=$HTTP_PROXY
+export HTTP_PROXY http_proxy
+{{- end }}
+{{- if .HTTPSProxy }}
+IFS= read -r HTTPS_PROXY <<'GARM_EOF'
+{{ .HTTPSProxy }}
+GARM_EOF
+https_proxy=$HTTPS_PROXY
+export HTTPS_PROXY https_proxy
+{{- end }}
+{{- if .NoProxy }}
+IFS= read -r NO_PROXY <<'GARM_EOF'
+{{ .NoProxy }}
+GARM_EOF
+no_proxy=$NO_PROXY
+export NO_PROXY no_proxy
+{{- end }}
+
+CONF_DIR=/etc/garm-runner
+HOME_BASE=/home
+LOG_FILE=/var/log/garm-runner.log
+
+case $CALLBACK_URL in
+*/status | */status/) ;;
+*) CALLBACK_URL=$CALLBACK_URL/status ;;
+esac
+SYSINFO_URL=${CALLBACK_URL%/}
+SYSINFO_URL=${SYSINFO_URL%/status}/system-info/
+
+work=$(mktemp -d /tmp/garm-install.XXXXXXXXXX)
+trap 'rm -rf "$work"' EXIT
+
+cat > "$work/curlrc" <<'GARM_EOF'
+header = "Authorization: Bearer {{ .CallbackToken }}"
+GARM_EOF
+
+post() {
+	curl -K "$work/curlrc" --retry 5 --retry-delay 5 --retry-connrefused --fail -s -X POST \
+		-H 'Accept: application/json' -d "$2" "$1" >/dev/null || echo "garm: failed to call home" >&2
+}
+
+status() {
+	post "$CALLBACK_URL" "{\"status\": \"installing\", \"message\": \"$1\"}"
+}
+
+fail() {
+	post "$CALLBACK_URL" "{\"status\": \"failed\", \"message\": \"$1\"}"
+	echo "garm: $1" >&2
+	exit 1
+}
+{{- if not .UseJITConfig }}
+
+fail "OpenBSD runners require just-in-time registration"
+{{- end }}
+
+[ -s "$CONF_DIR/url" ] || fail "no runner download URL configured"
+[ -s "$CONF_DIR/sha256" ] || fail "no runner sha256 configured"
+RUNNER_URL=$(cat "$CONF_DIR/url")
+RUNNER_SHA256=$(cat "$CONF_DIR/sha256")
+# curl's own --proto refusal is not reliably reported in its exit status.
+case $RUNNER_URL in
+https://*) ;;
+*) fail "the runner download URL must be https" ;;
+esac
+for tool in node git openssl; do
+	command -v "$tool" >/dev/null || fail "$tool is not installed in this image"
+done
+
+# The runner account gets no doas rule: jobs have no root rights.
+if ! id "$RUNNER_USER" >/dev/null 2>&1; then
+	useradd -m -d "$HOME_BASE/$RUNNER_USER" "$RUNNER_USER" || fail "failed to create the runner account"
+fi
+[ -d "$HOME_BASE/$RUNNER_USER" ] || fail "the runner account has no home directory"
+RUN_HOME=$HOME_BASE/$RUNNER_USER/actions-runner
+[ ! -e "$RUN_HOME" ] || fail "the runner directory already exists"
+mkdir -p "$RUN_HOME" || fail "failed to create the runner directory"
+
+status "downloading the runner"
+curl --retry 5 --retry-delay 5 --retry-connrefused --fail -s -L --proto '=https' --proto-redir '=https' \
+	-o "$work/runner.tar.gz" "$RUNNER_URL" || fail "failed to download the runner"
+# Some curl versions exit 0 on a failure when --retry is set.
+[ -s "$work/runner.tar.gz" ] || fail "failed to download the runner"
+[ "$(sha256 -q "$work/runner.tar.gz")" = "$RUNNER_SHA256" ] || fail "runner archive sha256 mismatch"
+tar -xzf "$work/runner.tar.gz" -C "$RUN_HOME" || fail "failed to extract the runner"
+[ -x "$RUN_HOME/github-act-runner" ] || fail "the archive has no github-act-runner executable"
+
+status "downloading JIT credentials"
+for name in runner credentials credentials_rsaparams; do
+	curl -K "$work/curlrc" --retry 5 --retry-delay 5 --retry-connrefused --fail -s \
+		-H 'Accept: application/json' -o "$work/$name" "$METADATA_URL/credentials/$name" &&
+		[ -s "$work/$name" ] || fail "failed to download the JIT file $name"
+done
+runner_file=$(openssl base64 -A -in "$work/runner")
+credentials_file=$(openssl base64 -A -in "$work/credentials")
+rsaparams_file=$(openssl base64 -A -in "$work/credentials_rsaparams")
+# A here-document is expanded by the shell itself: nothing shows in ps.
+cat > "$work/jit.json" <<GARM_EOF
+{".runner":"$runner_file",".credentials":"$credentials_file",".credentials_rsaparams":"$rsaparams_file"}
+GARM_EOF
+openssl base64 -A -in "$work/jit.json" -out "$RUN_HOME/.jitconfig" || fail "failed to encode the JIT configuration"
+
+cat > "$RUN_HOME/start.sh" <<'GARM_EOF'
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+ACTIONS_RUNNER_INPUT_JITCONFIG=$(cat .jitconfig)
+export ACTIONS_RUNNER_INPUT_JITCONFIG
+rm -f .jitconfig
+{{- if .HTTPProxy }}
+IFS= read -r http_proxy <<'GARM_PROXY_EOF'
+{{ .HTTPProxy }}
+GARM_PROXY_EOF
+export http_proxy
+{{- end }}
+{{- if .HTTPSProxy }}
+IFS= read -r https_proxy <<'GARM_PROXY_EOF'
+{{ .HTTPSProxy }}
+GARM_PROXY_EOF
+export https_proxy
+{{- end }}
+{{- if .NoProxy }}
+IFS= read -r no_proxy <<'GARM_PROXY_EOF'
+{{ .NoProxy }}
+GARM_PROXY_EOF
+export no_proxy
+{{- end }}
+exec ./github-act-runner run
+GARM_EOF
+chown -R "$RUNNER_USER" "$RUN_HOME" || fail "failed to hand the runner directory over"
+# The runner account must be able to traverse to its own files.
+chmod 700 "$RUN_HOME"
+
+status "starting the runner"
+# Detached: the caller enforces a time limit on the boot commands.
+nohup su -l -s /bin/sh "$RUNNER_USER" -c "exec /bin/sh '$RUN_HOME/start.sh'" >> "$LOG_FILE" 2>&1 < /dev/null &
+
+post "$SYSINFO_URL" "{\"os_name\": \"$(uname -s)\", \"os_version\": \"$(uname -r)\", \"agent_id\": null}"
+post "$CALLBACK_URL" '{"status": "idle", "message": "runner successfully installed", "agent_id": null}'

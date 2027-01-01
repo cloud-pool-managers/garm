@@ -30,6 +30,7 @@ GARM is an open-source, self-hosted runner manager for [GitHub Actions](https://
 
 - **Multi-cloud from a single controller** -- manage runners across AWS, Azure, GCP, OpenStack, OCI, LXD, Incus, Kubernetes, and more, all from one GARM instance. Mix and match providers freely.
 - **GitHub.com, GitHub Enterprise Server, and Gitea** -- first-class support for all three forges.
+- **Linux, Windows and OpenBSD runners** -- OpenBSD works on GitHub only, through [github-act-runner](https://github.com/ChristopherHX/github-act-runner), and no job has yet run on it: see [OpenBSD](/doc/templates.md#openbsd).
 - **Pools and Scale Sets** -- webhook-driven pools with configurable balancing (round-robin or bin-packing), plus native GitHub Actions Runner Scale Sets.
 - **Scale to zero** -- create on-demand pools that only spin up runners when jobs are queued.
 - **Pluggable provider architecture** -- providers are standalone executables. Use the [10+ existing providers](#supported-providers) or [write your own](#write-your-own-provider) in any language.

@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"regexp"
+	"strings"
 	"text/template"
 
 	"github.com/cloudbase/garm-provider-common/cloudconfig"
@@ -69,10 +70,16 @@ type InstallContext struct {
 func GetTemplateContent(osType commonParams.OSType, forge params.EndpointType) ([]byte, error) {
 	switch forge {
 	case params.GithubEndpointType, params.GiteaEndpointType:
-		switch osType {
-		case commonParams.Linux, commonParams.Windows:
-		default:
-			return nil, runnerErrors.NewNotFoundError("could not find template for forge %s and OS type: %q", forge, osType)
+		// OpenBSD is this fork's addition; the other types keep upstream's check.
+		if osType != params.OpenBSD {
+			switch osType {
+			case commonParams.Linux, commonParams.Windows:
+			default:
+				return nil, runnerErrors.NewNotFoundError("could not find template for forge %s and OS type: %q", forge, osType)
+			}
+		}
+		if err := params.CheckForgeSupportsOS(forge, osType); err != nil {
+			return nil, err
 		}
 	default:
 		return nil, runnerErrors.NewNotFoundError("could not find template for forge type: %q", forge)
@@ -197,6 +204,16 @@ func RenderRunnerInstallWrapper(ctx context.Context, osType commonParams.OSType,
 			}
 		} else {
 			slog.ErrorContext(ctx, "failed to convert CA bundle to map", "error", err)
+		}
+	}
+
+	if osType == params.OpenBSD {
+		// Each value sits on one line of a here-document: a line break would
+		// end it and run the rest as commands.
+		for _, value := range []string{metadataURL, callbackURL, token, proxyConfig.HTTPProxy, proxyConfig.HTTPSProxy, proxyConfig.NoProxy} {
+			if strings.ContainsAny(value, "\r\n") {
+				return nil, runnerErrors.NewBadRequestError("line break in a runner bootstrap value")
+			}
 		}
 	}
 

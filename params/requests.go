@@ -1017,10 +1017,13 @@ func (c *CreateTemplateParams) Validate() error {
 		return fmt.Errorf("template data is empty")
 	}
 
-	switch c.OSType {
-	case commonParams.Linux, commonParams.Windows:
-	default:
-		return fmt.Errorf("invalid OS type: %q", c.OSType)
+	// OpenBSD is this fork's addition; the other types keep upstream's check.
+	if c.OSType != OpenBSD {
+		switch c.OSType {
+		case commonParams.Linux, commonParams.Windows:
+		default:
+			return fmt.Errorf("invalid OS type: %q", c.OSType)
+		}
 	}
 
 	switch c.ForgeType {
@@ -1028,7 +1031,7 @@ func (c *CreateTemplateParams) Validate() error {
 	default:
 		return fmt.Errorf("invalid forge type: %q", c.ForgeType)
 	}
-	return nil
+	return CheckForgeSupportsOS(c.ForgeType, c.OSType)
 }
 
 // swagger:model UpdateTemplateParams

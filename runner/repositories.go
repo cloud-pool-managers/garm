@@ -207,6 +207,9 @@ func (r *Runner) UpdateRepository(ctx context.Context, repoID string, param para
 
 func (r *Runner) findTemplate(ctx context.Context, entity params.ForgeEntity, osType commonParams.OSType, templateID *uint) (params.Template, error) {
 	var template params.Template
+	if err := params.CheckForgeSupportsOS(entity.Credentials.ForgeType, osType); err != nil {
+		return params.Template{}, err
+	}
 	if templateID != nil {
 		dbTpl, err := r.store.GetTemplate(ctx, *templateID)
 		if err != nil {
@@ -363,6 +366,10 @@ func (r *Runner) UpdateRepoPool(ctx context.Context, repoID, poolID string, para
 	pool, err := r.store.GetEntityPool(ctx, entity, poolID)
 	if err != nil {
 		return params.Pool{}, fmt.Errorf("error fetching pool: %w", err)
+	}
+
+	if err := params.CheckForgeSupportsOS(entity.Credentials.ForgeType, param.OSType); err != nil {
+		return params.Pool{}, err
 	}
 
 	if param.TemplateID != nil {

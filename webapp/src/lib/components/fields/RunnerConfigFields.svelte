@@ -60,6 +60,7 @@
 			>
 				<option value="linux">Linux</option>
 				<option value="windows">Windows</option>
+				<option value="openbsd">OpenBSD</option>
 			</select>
 		</div>
 		<div>

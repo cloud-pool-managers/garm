@@ -1,0 +1,67 @@
+#!/bin/sh
+
+# OpenBSD /bin/sh is ksh: printf is not a builtin there, so no secret may be
+# handed to it (or to any other program) as an argument.
+set -eu
+umask 077
+
+# Values are read from quoted here-documents, so the shell never expands them.
+IFS= read -r CALLBACK_URL <<'GARM_EOF'
+{{ .CallbackURL }}
+GARM_EOF
+IFS= read -r METADATA_URL <<'GARM_EOF'
+{{ .MetadataURL }}
+GARM_EOF
+{{- if .HTTPProxy }}
+IFS= read -r HTTP_PROXY <<'GARM_EOF'
+{{ .HTTPProxy }}
+GARM_EOF
+http_proxy=$HTTP_PROXY
+export HTTP_PROXY http_proxy
+{{- end }}
+{{- if .HTTPSProxy }}
+IFS= read -r HTTPS_PROXY <<'GARM_EOF'
+{{ .HTTPSProxy }}
+GARM_EOF
+https_proxy=$HTTPS_PROXY
+export HTTPS_PROXY https_proxy
+{{- end }}
+{{- if .NoProxy }}
+IFS= read -r NO_PROXY <<'GARM_EOF'
+{{ .NoProxy }}
+GARM_EOF
+no_proxy=$NO_PROXY
+export NO_PROXY no_proxy
+{{- end }}
+
+case $CALLBACK_URL in
+*/status | */status/) ;;
+*) CALLBACK_URL=$CALLBACK_URL/status ;;
+esac
+
+if ! command -v curl >/dev/null; then
+	echo "garm: curl is not installed in this image" >&2
+	exit 1
+fi
+
+work=$(mktemp -d /tmp/garm-wrapper.XXXXXXXXXX)
+trap 'rm -rf "$work"' EXIT
+
+# The token only ever lives in this file, read by curl with -K.
+cat > "$work/curlrc" <<'GARM_EOF'
+header = "Authorization: Bearer {{ .CallbackToken }}"
+GARM_EOF
+
+fail() {
+	curl -K "$work/curlrc" --retry 5 --retry-delay 5 --retry-connrefused --fail -s -X POST \
+		-H 'Accept: application/json' -d "{\"status\": \"failed\", \"message\": \"$1\"}" \
+		"$CALLBACK_URL" >/dev/null || echo "garm: failed to call home" >&2
+	echo "garm: $1" >&2
+	exit 1
+}
+
+code=$(curl -K "$work/curlrc" --retry 5 --retry-delay 5 --retry-connrefused -s \
+	-w '%{http_code}' -o "$work/install.sh" "$METADATA_URL/install-script/") || code=000
+[ "$code" = 200 ] || fail "failed to fetch install script (HTTP $code)"
+
+/bin/sh "$work/install.sh" || fail "install script failed"

@@ -91,6 +91,11 @@ func (r *Runner) RestoreTemplate(ctx context.Context, param params.RestoreTempla
 				}{OS: os, Forge: forge})
 			}
 		}
+		// OpenBSD has a GitHub template only.
+		templatesConfig = append(templatesConfig, struct {
+			OS    commonParams.OSType
+			Forge params.EndpointType
+		}{OS: params.OpenBSD, Forge: params.GithubEndpointType})
 	} else {
 		// Restore specific template
 		templatesConfig = append(templatesConfig, struct {

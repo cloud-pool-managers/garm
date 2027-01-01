@@ -48,7 +48,7 @@ var templatesCmd = &cobra.Command{
 	Short:        "Manage templates",
 	Long: `Manage runner install templates.
 
-The commands in this group enable you to manage github and gitea runner install templates for both Linux and Windows.
+The commands in this group enable you to manage github and gitea runner install templates for Linux, Windows and OpenBSD (GitHub only).
 Templates are a convenience feature that allows providers to point the userdata of the new runner to an URL in GARM
 which will serve an OS specific script (catered to the runner type) that will set up the runner software on a new
 generic machine.
@@ -79,10 +79,13 @@ var templateCreateCmd = &cobra.Command{
 		}
 
 		osType := commonParams.OSType(templateOSType)
-		switch osType {
-		case commonParams.Linux, commonParams.Windows:
-		default:
-			return fmt.Errorf("invalid OS type: %q (supported: %s)", osType, strings.Join([]string{string(params.GithubEndpointType), string(params.GiteaEndpointType)}, ", "))
+		// OpenBSD is this fork's addition; the other types keep upstream's check.
+		if osType != params.OpenBSD {
+			switch osType {
+			case commonParams.Linux, commonParams.Windows:
+			default:
+				return fmt.Errorf("invalid OS type: %q (supported: %s)", osType, strings.Join([]string{string(params.GithubEndpointType), string(params.GiteaEndpointType)}, ", "))
+			}
 		}
 
 		if templatePath == "" {
@@ -393,10 +396,12 @@ restore only a specific template. When either flag is specified, both must be pr
 			}
 
 			osType := commonParams.OSType(templateOSType)
-			switch osType {
-			case commonParams.Linux, commonParams.Windows:
-			default:
-				return fmt.Errorf("invalid OS type: %q (supported: %s)", osType, strings.Join([]string{string(commonParams.Linux), string(commonParams.Windows)}, ", "))
+			if osType != params.OpenBSD {
+				switch osType {
+				case commonParams.Linux, commonParams.Windows:
+				default:
+					return fmt.Errorf("invalid OS type: %q (supported: %s)", osType, strings.Join([]string{string(commonParams.Linux), string(commonParams.Windows)}, ", "))
+				}
 			}
 
 			restoreReq.Body.Forge = forge
@@ -595,7 +600,7 @@ func init() {
 	templateCreateCmd.Flags().StringVar(&templateDescription, "description", "", "Template description.")
 	templateCreateCmd.Flags().StringVar(&templatePath, "path", "", "Path on disk to the template.")
 	templateCreateCmd.Flags().StringVar(&templateForgeType, "forge-type", "", "The forge type of the template. Supported values: github, gitea.")
-	templateCreateCmd.Flags().StringVar(&templateOSType, "os-type", "", "Operating system type (windows, linux, etc).")
+	templateCreateCmd.Flags().StringVar(&templateOSType, "os-type", "", "Operating system type (windows, linux, openbsd).")
 
 	templateCreateCmd.MarkFlagRequired("name")       //nolint
 	templateCreateCmd.MarkFlagRequired("path")       //nolint
@@ -608,7 +613,7 @@ func init() {
 
 	templateListCmd.Flags().StringVar(&templateName, "name", "", "Full or partial name to search by.")
 	templateListCmd.Flags().StringVar(&templateForgeType, "forge-type", "", "The forge type of the template. Supported values: github, gitea.")
-	templateListCmd.Flags().StringVar(&templateOSType, "os-type", "", "Operating system type (windows, linux, etc).")
+	templateListCmd.Flags().StringVar(&templateOSType, "os-type", "", "Operating system type (windows, linux, openbsd).")
 
 	templateDownloadCmd.Flags().StringVar(&templatePath, "path", "", "Destination path for the download.")
 	templateDownloadCmd.MarkFlagRequired("path") //nolint
@@ -618,7 +623,7 @@ func init() {
 	templateCopyCmd.Flags().StringVar(&templateDescription, "description", "", "Template description.")
 
 	templateRestoreCmd.Flags().StringVar(&templateForgeType, "forge-type", "", "The forge type of the template. Supported values: github, gitea.")
-	templateRestoreCmd.Flags().StringVar(&templateOSType, "os-type", "", "Operating system type (windows, linux).")
+	templateRestoreCmd.Flags().StringVar(&templateOSType, "os-type", "", "Operating system type (windows, linux, openbsd).")
 
 	templatesCmd.AddCommand(templateCreateCmd)
 	templatesCmd.AddCommand(templateShowCmd)
