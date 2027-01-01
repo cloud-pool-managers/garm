@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -63,6 +64,9 @@ type openBSDHost struct {
 	requests []string
 	bodies   []string
 	files    map[string][]byte
+
+	refuseIdle        bool
+	startedBeforeIdle bool
 }
 
 func newOpenBSDHost(t *testing.T) *openBSDHost {
@@ -99,7 +103,14 @@ exec "`+curl+`" "$@"`)
 	h.stub("id", "exit 1")
 	h.stub("useradd", `echo "useradd $*" >> "`+h.argvLog+`"
 mkdir -p "$3"`)
-	h.stub("chown", "exit 0")
+	tar, err := exec.LookPath("tar")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.stub("tar", `echo "tar $*" >> "`+h.argvLog+`"
+exec "`+tar+`" "$@"`)
+	// The modes are read when the directory is handed to the runner account.
+	h.stub("chown", `ls -l "$3/.jitconfig" "$3/start.sh" >> "`+filepath.Join(root, "modes.log")+`"`)
 	h.stub("node", "exit 0")
 	h.stub("sha256", `[ -f "$2" ] || exit 1
 echo "$STUB_SHA256"`)
@@ -117,6 +128,15 @@ func (h *openBSDHost) serve(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path != "/runner.tar.gz" && r.Header.Get("Authorization") != "Bearer "+openBSDTestToken {
 		w.WriteHeader(http.StatusUnauthorized)
 		return
+	}
+	if strings.Contains(string(body), `"status": "idle"`) {
+		// A runner started before this report is answered has time to show.
+		time.Sleep(500 * time.Millisecond)
+		h.startedBeforeIdle = strings.Contains(h.read("argv.log"), "su -l")
+		if h.refuseIdle {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
 	}
 	if r.Method == http.MethodPost {
 		return
@@ -273,6 +293,27 @@ func TestOpenBSDInstallScriptStartsTheRunner(t *testing.T) {
 		t.Fatalf("the JIT configuration was left on disk: %v", err)
 	}
 
+	h.mu.Lock()
+	early := h.startedBeforeIdle
+	h.mu.Unlock()
+	if early {
+		t.Fatal("the runner was started before GARM accepted the idle report")
+	}
+	modes := strings.Split(strings.TrimSpace(h.read("modes.log")), "\n")
+	if len(modes) != 2 || !strings.HasPrefix(modes[0], "-rw-------") || !strings.HasPrefix(modes[1], "-rw-------") {
+		t.Fatalf("the JIT configuration and start.sh must be private: %q", modes)
+	}
+	for name, want := range map[string]os.FileMode{
+		"home/runner/actions-runner":          0o700,
+		"home/runner/actions-runner/start.sh": 0o600,
+		"runner.log":                          0o600,
+	} {
+		info, err := os.Stat(filepath.Join(h.root, name))
+		if err != nil || info.Mode().Perm() != want {
+			t.Fatalf("%s: want mode %o, got %v %v", name, want, info, err)
+		}
+	}
+
 	argv := h.read("argv.log")
 	for _, secret := range []string{openBSDTestToken, blob, files[".credentials_rsaparams"]} {
 		if strings.Contains(argv, secret) || strings.Contains(out, secret) || strings.Contains(h.read("runner.log"), secret) {
@@ -297,6 +338,7 @@ func TestOpenBSDInstallScriptRefusals(t *testing.T) {
 		{"no JIT", func(*openBSDHost) {}, false, "require just-in-time registration"},
 		{"no URL", func(h *openBSDHost) { h.write("conf/url", "", 0o600) }, true, "no runner download URL"},
 		{"no sha256", func(h *openBSDHost) { h.write("conf/sha256", "", 0o600) }, true, "no runner sha256"},
+		{"idle refused", func(h *openBSDHost) { h.refuseIdle = true }, true, "failed to report the runner idle"},
 		{"wrong sha256", func(h *openBSDHost) { h.write("conf/sha256", strings.Repeat("0", 64), 0o600) }, true, "sha256 mismatch"},
 		{"plain http", func(h *openBSDHost) { h.write("conf/url", "http://127.0.0.1:1/runner.tar.gz", 0o600) }, true, "must be https"},
 		{"download fails", func(h *openBSDHost) { h.write("conf/url", h.server.URL+"/absent", 0o600) }, true, "failed to download the runner"},
@@ -317,6 +359,14 @@ func TestOpenBSDInstallScriptRefusals(t *testing.T) {
 			}
 			if _, bodies := h.seen(); !strings.Contains(bodies, `"status": "failed"`) {
 				t.Fatalf("garm was not told about the failure: %s", bodies)
+			}
+			// Nothing is extracted unless the archive was downloaded and verified.
+			if !slices.Contains([]string{"idle refused", "archive without runner", "empty JIT file", "missing JIT file"}, tc.name) {
+				for _, line := range strings.Split(h.read("argv.log"), "\n") {
+					if strings.HasPrefix(line, "tar ") {
+						t.Fatalf("the archive was extracted despite the refusal: %s", line)
+					}
+				}
 			}
 			if h.read("home/runner/actions-runner/ran") != "" || strings.Contains(h.read("argv.log"), "su -l") {
 				t.Fatal("the runner was started despite the refusal")
@@ -379,6 +429,34 @@ func TestOpenBSDWrapperRefusesLineBreaks(t *testing.T) {
 	if _, err := RenderRunnerInstallWrapper(context.Background(), commonParams.Linux,
 		"https://garm/metadata", "https://garm/callbacks", "token", commonParams.ProxyConfig{NoProxy: value}); err != nil {
 		t.Fatalf("linux: %v", err)
+	}
+}
+
+func TestCheckOpenBSDInstallContext(t *testing.T) {
+	valid := func() InstallContext {
+		return InstallContext{InstallRunnerParams: cloudconfig.InstallRunnerParams{RunnerUsername: "runner"}}
+	}
+	if err := CheckOpenBSDInstallContext(valid()); err != nil {
+		t.Fatalf("valid context: %v", err)
+	}
+	for name, change := range map[string]func(*InstallContext){
+		"empty account":     func(c *InstallContext) { c.RunnerUsername = "" },
+		"quote in account":  func(c *InstallContext) { c.RunnerUsername = "a'b" },
+		"account too long":  func(c *InstallContext) { c.RunnerUsername = strings.Repeat("a", 32) },
+		"account option":    func(c *InstallContext) { c.RunnerUsername = "-a" },
+		"metadata URL":      func(c *InstallContext) { c.MetadataURL = "a\nb" },
+		"callback URL":      func(c *InstallContext) { c.CallbackURL = "a\rb" },
+		"token":             func(c *InstallContext) { c.CallbackToken = "a\nb" },
+		"HTTP proxy":        func(c *InstallContext) { c.HTTPProxy = "a\nb" },
+		"HTTPS proxy":       func(c *InstallContext) { c.HTTPSProxy = "a\nb" },
+		"proxy bypass list": func(c *InstallContext) { c.NoProxy = "a\nb" },
+	} {
+		ctx := valid()
+		change(&ctx)
+		var badRequest *runnerErrors.BadRequestError
+		if err := CheckOpenBSDInstallContext(ctx); !errors.As(err, &badRequest) {
+			t.Fatalf("%s: want a refusal, got %v", name, err)
+		}
 	}
 }
 

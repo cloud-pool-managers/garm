@@ -61,17 +61,26 @@ cat > "$work/curlrc" <<'GARM_EOF'
 header = "Authorization: Bearer {{ .CallbackToken }}"
 GARM_EOF
 
+# The HTTP status is checked: some curl versions exit 0 on a failure when
+# --retry is set.
 post() {
-	curl -K "$work/curlrc" --retry 5 --retry-delay 5 --retry-connrefused --fail -s -X POST \
-		-H 'Accept: application/json' -d "$2" "$1" >/dev/null || echo "garm: failed to call home" >&2
+	code=$(curl -K "$work/curlrc" --retry 5 --retry-delay 5 --retry-connrefused --fail -s -o /dev/null \
+		-w '%{http_code}' -X POST -H 'Accept: application/json' -d "$2" "$1") || code=000
+	case $code in
+	2??) ;;
+	*)
+		echo "garm: failed to call home" >&2
+		return 1
+		;;
+	esac
 }
 
 status() {
-	post "$CALLBACK_URL" "{\"status\": \"installing\", \"message\": \"$1\"}"
+	post "$CALLBACK_URL" "{\"status\": \"installing\", \"message\": \"$1\"}" || true
 }
 
 fail() {
-	post "$CALLBACK_URL" "{\"status\": \"failed\", \"message\": \"$1\"}"
+	post "$CALLBACK_URL" "{\"status\": \"failed\", \"message\": \"$1\"}" || true
 	echo "garm: $1" >&2
 	exit 1
 }
@@ -158,8 +167,11 @@ chown -R "$RUNNER_USER" "$RUN_HOME" || fail "failed to hand the runner directory
 chmod 700 "$RUN_HOME"
 
 status "starting the runner"
+post "$SYSINFO_URL" "{\"os_name\": \"$(uname -s)\", \"os_version\": \"$(uname -r)\", \"agent_id\": null}" || true
+# GARM stops accepting the instance token once the runner is idle. The user data
+# holding that token is readable by jobs, so idle is reported, and accepted,
+# before any job can run.
+post "$CALLBACK_URL" '{"status": "idle", "message": "runner successfully installed", "agent_id": null}' ||
+	fail "failed to report the runner idle"
 # Detached: the caller enforces a time limit on the boot commands.
 nohup su -l -s /bin/sh "$RUNNER_USER" -c "exec /bin/sh '$RUN_HOME/start.sh'" >> "$LOG_FILE" 2>&1 < /dev/null &
-
-post "$SYSINFO_URL" "{\"os_name\": \"$(uname -s)\", \"os_version\": \"$(uname -r)\", \"agent_id\": null}"
-post "$CALLBACK_URL" '{"status": "idle", "message": "runner successfully installed", "agent_id": null}'

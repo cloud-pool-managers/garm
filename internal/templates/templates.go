@@ -170,6 +170,29 @@ func RenderRunnerInstallScript(tpl string, context any) ([]byte, error) {
 	return []byte(data), nil
 }
 
+// openBSDAccountRe is what useradd accepts and a quoted shell word keeps whole.
+var openBSDAccountRe = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,30}$`)
+
+// refuseLineBreaks guards the values the OpenBSD scripts read from
+// here-documents: a line break would end one and run the rest as commands.
+func refuseLineBreaks(values ...string) error {
+	for _, value := range values {
+		if strings.ContainsAny(value, "\r\n") {
+			return runnerErrors.NewBadRequestError("line break in a runner bootstrap value")
+		}
+	}
+	return nil
+}
+
+// CheckOpenBSDInstallContext refuses the values the OpenBSD install script
+// cannot hold safely. The account name is also placed inside "su -c".
+func CheckOpenBSDInstallContext(ctx InstallContext) error {
+	if !openBSDAccountRe.MatchString(ctx.RunnerUsername) {
+		return runnerErrors.NewBadRequestError("invalid runner account name %q", ctx.RunnerUsername)
+	}
+	return refuseLineBreaks(ctx.MetadataURL, ctx.CallbackURL, ctx.CallbackToken, ctx.HTTPProxy, ctx.HTTPSProxy, ctx.NoProxy)
+}
+
 func RenderRunnerInstallWrapper(ctx context.Context, osType commonParams.OSType, metadataURL, callbackURL, token string, proxyConfig commonParams.ProxyConfig) ([]byte, error) {
 	tmpl, err := template.ParseFS(Userdata, "userdata/*_wrapper.tmpl")
 	if err != nil {
@@ -208,12 +231,8 @@ func RenderRunnerInstallWrapper(ctx context.Context, osType commonParams.OSType,
 	}
 
 	if osType == params.OpenBSD {
-		// Each value sits on one line of a here-document: a line break would
-		// end it and run the rest as commands.
-		for _, value := range []string{metadataURL, callbackURL, token, proxyConfig.HTTPProxy, proxyConfig.HTTPSProxy, proxyConfig.NoProxy} {
-			if strings.ContainsAny(value, "\r\n") {
-				return nil, runnerErrors.NewBadRequestError("line break in a runner bootstrap value")
-			}
+		if err := refuseLineBreaks(metadataURL, callbackURL, token, proxyConfig.HTTPProxy, proxyConfig.HTTPSProxy, proxyConfig.NoProxy); err != nil {
+			return nil, err
 		}
 	}
 

@@ -313,6 +313,10 @@ func (s *sqlDatabase) getEntityScaleSet(tx *gorm.DB, entityType params.ForgeEnti
 
 // nolint:gocyclo
 func (s *sqlDatabase) updateScaleSet(tx *gorm.DB, scaleSet ScaleSet, param params.UpdateScaleSetParams) (params.ScaleSet, int64, error) {
+	if err := params.CheckOSChange(scaleSet.OSType, param.OSType, param.TemplateID); err != nil {
+		return params.ScaleSet{}, 0, err
+	}
+
 	updates := make(map[string]interface{})
 	incrementGeneration := false
 

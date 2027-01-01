@@ -113,6 +113,11 @@ func (r *Runner) UpdatePoolByID(ctx context.Context, poolID string, param params
 		if err := params.CheckForgeSupportsOS(full.Credentials.ForgeType, param.OSType); err != nil {
 			return params.Pool{}, err
 		}
+		if param.TemplateID != nil {
+			if _, err := r.findTemplate(ctx, full, param.OSType, param.TemplateID); err != nil {
+				return params.Pool{}, fmt.Errorf("failed to find suitable template: %w", err)
+			}
+		}
 	}
 
 	newPool, err := r.store.UpdateEntityPool(ctx, entity, poolID, param)

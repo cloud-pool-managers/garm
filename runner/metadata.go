@@ -509,6 +509,12 @@ func (r *Runner) GetRunnerInstallScript(ctx context.Context) ([]byte, error) {
 		tplBytes = template.Data
 	}
 
+	if instance.OSType == params.OpenBSD {
+		if err := templates.CheckOpenBSDInstallContext(tplCtx); err != nil {
+			return nil, err
+		}
+	}
+
 	installScript, err := templates.RenderRunnerInstallScript(string(tplBytes), tplCtx)
 	if err != nil {
 		// A render failure is deterministic (the template is broken), so return

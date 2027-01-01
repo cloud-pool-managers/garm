@@ -13,6 +13,13 @@ GitHub publishes no OpenBSD runner. GARM uses [github-act-runner](https://github
 - Only just-in-time (JIT) runner configuration is supported.
 - The image must provide `curl`, `node`, `git` and `openssl`.
 - The provider has to support `openbsd`.
+- Changing an existing pool or scale set to `openbsd` requires `--runner-install-template` with an OpenBSD template.
+- The runner is reported idle, which ends the instance token's use, before it starts. If GARM does not accept that report, the runner is not started.
+
+Security limits:
+
+- The runner listener and its jobs share one account, so a job can read the single-use JIT configuration of its own runner.
+- The runner archive is not filtered by member path: extracting it safely rests on the pinned SHA-256.
 
 The system template `github_openbsd` is added when GARM starts on a database that has no OpenBSD system template. This also means a deleted `github_openbsd` is created again at the next start. Existing templates are never modified.
 

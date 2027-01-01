@@ -10,6 +10,15 @@ import (
 // constant lives here instead of in a fork of the common library.
 const OpenBSD commonParams.OSType = "openbsd"
 
+// CheckOSChange refuses a change to OpenBSD that keeps the previous template:
+// that template installs a runner the guest cannot run.
+func CheckOSChange(current, next commonParams.OSType, templateID *uint) error {
+	if next == OpenBSD && current != OpenBSD && templateID == nil {
+		return runnerErrors.NewBadRequestError("changing the os_type to openbsd requires a runner install template ID")
+	}
+	return nil
+}
+
 // CheckForgeSupportsOS refuses the forge and OS combinations GARM cannot run.
 // OpenBSD runners are built with github-act-runner, which speaks the GitHub
 // Actions protocol only; Gitea publishes no OpenBSD runner GARM can install.

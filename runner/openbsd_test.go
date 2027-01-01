@@ -90,11 +90,11 @@ func TestOpenBSDIsRefusedOnGitea(t *testing.T) {
 func TestOpenBSDIsAcceptedOnGithub(t *testing.T) {
 	f := newOpenBSDFixture(t)
 	entity, pool := f.poolOn(t, params.GithubEndpointType)
-	update := params.UpdatePoolParams{OSType: params.OpenBSD}
 
 	template, err := f.runner.findTemplate(f.ctx, entity, params.OpenBSD, nil)
 	require.NoError(t, err)
 	require.Equal(t, "github_openbsd", template.Name)
+	update := params.UpdatePoolParams{OSType: params.OpenBSD, TemplateID: &template.ID}
 
 	got, err := f.runner.UpdatePoolByID(f.ctx, pool.ID, update)
 	require.NoError(t, err)
@@ -158,12 +158,98 @@ func TestOpenBSDRestoreTemplates(t *testing.T) {
 	}
 }
 
+// openBSDTemplateID is the ID of the seeded GitHub OpenBSD template.
+func (f openBSDFixture) openBSDTemplateID(t *testing.T) *uint {
+	t.Helper()
+	osType := params.OpenBSD
+	list, err := f.db.ListTemplates(f.ctx, &osType, nil, nil)
+	require.NoError(t, err)
+	require.Len(t, list, 1)
+	return &list[0].ID
+}
+
+func TestOpenBSDChangeNeedsAnOpenBSDTemplate(t *testing.T) {
+	f := newOpenBSDFixture(t)
+	entity, pool := f.poolOn(t, params.GithubEndpointType)
+	update := params.UpdatePoolParams{OSType: params.OpenBSD}
+
+	for _, call := range []func() (params.Pool, error){
+		func() (params.Pool, error) { return f.runner.UpdatePoolByID(f.ctx, pool.ID, update) },
+		func() (params.Pool, error) { return f.runner.UpdateOrgPool(f.ctx, entity.ID, pool.ID, update) },
+	} {
+		_, err := call()
+		require.ErrorContains(t, err, "requires a runner install template ID")
+		var badRequest *runnerErrors.BadRequestError
+		require.ErrorAs(t, err, &badRequest)
+	}
+
+	linux := commonParams.Linux
+	list, err := f.db.ListTemplates(f.ctx, &linux, &entity.Credentials.ForgeType, nil)
+	require.NoError(t, err)
+	require.NotEmpty(t, list)
+	_, err = f.runner.UpdatePoolByID(f.ctx, pool.ID, params.UpdatePoolParams{OSType: params.OpenBSD, TemplateID: &list[0].ID})
+	require.ErrorContains(t, err, "failed to find suitable template")
+
+	got, err := f.db.GetPoolByID(f.ctx, pool.ID)
+	require.NoError(t, err)
+	require.Equal(t, commonParams.Linux, got.OSType)
+
+	// Once on OpenBSD, repeating the OS type needs no template.
+	_, err = f.runner.UpdatePoolByID(f.ctx, pool.ID, params.UpdatePoolParams{OSType: params.OpenBSD, TemplateID: f.openBSDTemplateID(t)})
+	require.NoError(t, err)
+	_, err = f.runner.UpdatePoolByID(f.ctx, pool.ID, update)
+	require.NoError(t, err)
+
+	scaleSet, err := f.db.CreateEntityScaleSet(f.ctx, entity, params.CreateScaleSetParams{
+		Name:         "a-scale-set",
+		ProviderName: "test-provider",
+		MaxRunners:   1,
+		Image:        "test",
+		Flavor:       "test",
+		OSType:       commonParams.Linux,
+		OSArch:       commonParams.Amd64,
+	})
+	require.NoError(t, err)
+	_, err = f.runner.UpdateScaleSetByID(f.ctx, scaleSet.ID, params.UpdateScaleSetParams{OSType: params.OpenBSD})
+	require.ErrorContains(t, err, "requires a runner install template ID")
+}
+
+func TestOpenBSDInstallScriptRefusesLineBreaks(t *testing.T) {
+	f := newOpenBSDFixture(t)
+	entity, pool := f.poolOn(t, params.GithubEndpointType)
+	_, err := f.runner.UpdatePoolByID(f.ctx, pool.ID, params.UpdatePoolParams{OSType: params.OpenBSD, TemplateID: f.openBSDTemplateID(t)})
+	require.NoError(t, err)
+	instance, err := f.db.CreateInstance(f.ctx, pool.ID, params.CreateInstanceParams{
+		Name:         "an-instance",
+		OSType:       params.OpenBSD,
+		OSArch:       commonParams.Amd64,
+		Status:       commonParams.InstanceRunning,
+		RunnerStatus: params.RunnerPending,
+		CallbackURL:  "https://garm.example.com/callback",
+		MetadataURL:  "https://garm.example.com/metadata",
+	})
+	require.NoError(t, err)
+
+	fetch := func() ([]byte, error) {
+		ctx := auth.SetInstanceParams(context.Background(), instance)
+		ctx = auth.SetInstanceEntity(ctx, entity)
+		return f.runner.GetRunnerInstallScript(auth.SetInstanceAuthToken(ctx, "a-token"))
+	}
+	script, err := fetch()
+	require.NoError(t, err)
+	require.Contains(t, string(script), "github-act-runner")
+
+	instance.CallbackURL = "https://garm.example.com/callback\nGARM_EOF\nreboot"
+	_, err = fetch()
+	require.ErrorContains(t, err, "line break in a runner bootstrap value")
+}
+
 // There is no OpenBSD tool in GitHub's list: neither the install script nor the
 // instance metadata may look for one.
 func TestOpenBSDNeedsNoGithubTools(t *testing.T) {
 	f := newOpenBSDFixture(t)
 	entity, pool := f.poolOn(t, params.GithubEndpointType)
-	_, err := f.runner.UpdatePoolByID(f.ctx, pool.ID, params.UpdatePoolParams{OSType: params.OpenBSD})
+	_, err := f.runner.UpdatePoolByID(f.ctx, pool.ID, params.UpdatePoolParams{OSType: params.OpenBSD, TemplateID: f.openBSDTemplateID(t)})
 	require.NoError(t, err)
 
 	instance, err := f.db.CreateInstance(f.ctx, pool.ID, params.CreateInstanceParams{
